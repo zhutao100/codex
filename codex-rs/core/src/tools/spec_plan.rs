@@ -1772,7 +1772,7 @@ fn add_core_utility_tools(
     }
 
     if features.enabled(Feature::ViewImage) {
-        registry.add(ViewImageHandler::new(ViewImageToolOptions {
+        let handler = ViewImageHandler::new(ViewImageToolOptions {
             can_request_original_image_detail: can_request_original_image_detail(
                 context.model_info,
             ),
@@ -1781,7 +1781,16 @@ fn add_core_utility_tools(
                 context.model_info,
             ),
             environment_id_description: context.executor_environment_id_description(),
-        }));
+        });
+        if context
+            .model_info
+            .input_modalities
+            .contains(&InputModality::Image)
+        {
+            registry.add(handler);
+        } else {
+            registry.add_with_exposure(handler, ToolExposure::Hidden);
+        }
     }
 }
 
