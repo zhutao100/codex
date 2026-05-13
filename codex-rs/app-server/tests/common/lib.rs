@@ -60,6 +60,7 @@ pub use test_app_server::DEFAULT_APP_SERVER_TEST_ARGS;
 pub use test_app_server::DEFAULT_CLIENT_NAME;
 pub use test_app_server::TestAppServer;
 pub use test_app_server::TestAppServerBuilder;
+pub use test_app_server::clear_host_network_env;
 
 pub const CLEARED_OPENAI_AUTH_ENV: &[(&str, Option<&str>)] = &[
     (codex_login::OPENAI_API_KEY_ENV_VAR, None),
