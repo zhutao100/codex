@@ -18,6 +18,16 @@ use tracing::info;
 // Changing this value would change model-visible IDs and invalidate prompt caches.
 const SYNTHETIC_OUTPUT_ID_NAMESPACE: Uuid = Uuid::from_u128(0x90d38d3e_6a5b_4d52_bfe2_2f1e634bfac4);
 
+pub(crate) fn normalize_for_prompt(
+    items: &mut Vec<ResponseItemEnvelope>,
+    input_modalities: &[InputModality],
+    restored_through_sequence: u64,
+) {
+    ensure_call_outputs_present(items, restored_through_sequence);
+    remove_orphan_outputs(items);
+    strip_unsupported_media(input_modalities, items);
+}
+
 // Call IDs are scoped to their output kind. Local shell calls use function outputs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PairKey<'a> {
@@ -165,9 +175,20 @@ pub(crate) fn ensure_call_outputs_present(
         missing.push((index, ResponseItemEnvelope::new(output)));
     }
 
-    // Insert in reverse so each index still refers to the original call.
-    for (index, output) in missing.into_iter().rev() {
-        items.insert(index + 1, output);
+    if !missing.is_empty() {
+        let mut normalized = Vec::with_capacity(items.len() + missing.len());
+        let mut missing = missing.into_iter().peekable();
+        for (index, item) in std::mem::take(items).into_iter().enumerate() {
+            normalized.push(item);
+            if missing
+                .peek()
+                .is_some_and(|(position, _)| *position == index)
+                && let Some((_, output)) = missing.next()
+            {
+                normalized.push(output);
+            }
+        }
+        *items = normalized;
     }
 }
 
@@ -230,9 +251,12 @@ pub(crate) fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
     }
 }
 
-pub(crate) fn remove_corresponding_for(items: &mut Vec<ResponseItemEnvelope>, item: &ResponseItem) {
+pub(crate) fn remove_corresponding_for(
+    items: &mut Vec<ResponseItemEnvelope>,
+    item: &ResponseItem,
+) -> Option<usize> {
     if let Some(key) = call_key(item) {
-        remove_first_matching(items, |candidate| output_key(candidate) == Some(key));
+        remove_first_matching(items, |candidate| output_key(candidate) == Some(key))
     } else if let Some(key) = output_key(item) {
         // If both share an ID, a function output belongs to the function call first.
         if let PairKey::Function(id) = key
@@ -241,19 +265,23 @@ pub(crate) fn remove_corresponding_for(items: &mut Vec<ResponseItemEnvelope>, it
             })
         {
             items.remove(position);
-            return;
+            return Some(position);
         }
-        remove_first_matching(items, |candidate| call_key(candidate) == Some(key));
+        remove_first_matching(items, |candidate| call_key(candidate) == Some(key))
+    } else {
+        None
     }
 }
 
-fn remove_first_matching<F>(items: &mut Vec<ResponseItemEnvelope>, predicate: F)
+fn remove_first_matching<F>(items: &mut Vec<ResponseItemEnvelope>, predicate: F) -> Option<usize>
 where
     F: Fn(&ResponseItem) -> bool,
 {
-    if let Some(pos) = items.iter().position(|envelope| predicate(&envelope.item)) {
-        items.remove(pos);
-    }
+    let pos = items
+        .iter()
+        .position(|envelope| predicate(&envelope.item))?;
+    items.remove(pos);
+    Some(pos)
 }
 
 /// Replace unsupported media in place, keeping message annotations aligned with their content.

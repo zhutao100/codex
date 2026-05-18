@@ -127,6 +127,8 @@ async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_pro
 
 #[tokio::test]
 async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
+    use codex_protocol::openai_models::InputModality;
+
     let (session, turn) = make_session_and_context().await;
     let session = Arc::new(session);
     let step = StepContext::for_test(Arc::new(turn));
@@ -136,12 +138,17 @@ async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
         }))
         .unwrap()
     };
+    let call: ResponseItem = serde_json::from_value(serde_json::json!({
+        "type":"function_call", "name":"record", "call_id":"tool", "arguments":"{}"
+    }))
+    .unwrap();
     let output: ResponseItem = serde_json::from_value(serde_json::json!({
         "type":"function_call_output", "call_id":"tool", "output":[{"type":"input_audio","file_id":"shared"}]
     })).unwrap();
     {
         let mut state = session.state.lock().await;
         state.history.replace_annotated(vec![
+            call.into(),
             output.into(),
             upload("shared").into(),
             upload("newest").into(),
@@ -153,14 +160,12 @@ async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
     // The rejected upload is hidden. The tool occurrence and the newest
     // recording are still submitted, and only one unmeasured recording fits.
     let snapshot = session.clone_history().await;
-    let mut projected = snapshot.clone();
-    projected.project_file_audio_for_prompt();
-    let plan = crate::compact_audio::AudioTrim::plan(
-        &snapshot,
-        projected.annotated_items(),
-        snapshot.input_sequence(),
-    )
-    .expect("two visible unmeasured recordings exceed the budget");
+    let projected = snapshot
+        .clone()
+        .into_compaction_prompt_items(&[InputModality::Audio]);
+    let plan =
+        crate::compact_audio::AudioTrim::plan(&snapshot, &projected, snapshot.input_sequence())
+            .expect("two visible unmeasured recordings exceed the budget");
     let mut ran_pre_compact = false;
     assert!(
         plan.install(&session, &step, &snapshot, &mut ran_pre_compact)
@@ -177,7 +182,7 @@ async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    assert_eq!(ids, [vec![], vec!["shared"], vec!["newest"]]);
+    assert_eq!(ids, [vec![], vec![], vec!["shared"], vec!["newest"]]);
 }
 
 #[tokio::test]
