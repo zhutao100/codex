@@ -2974,15 +2974,14 @@ impl Session {
     /// Use this for events whose canonical persistence belongs to another
     /// session, such as forwarded delegate events.
     pub(crate) async fn send_event_transient(&self, turn_context: &TurnContext, msg: EventMsg) {
-        let legacy_source = msg.clone();
+        let legacy_events = msg.as_legacy_events(self.show_raw_agent_reasoning());
         let event = Event {
             id: turn_context.sub_id.clone(),
             msg,
         };
         self.deliver_event_raw(event).await;
 
-        let show_raw_agent_reasoning = self.show_raw_agent_reasoning();
-        for legacy in legacy_source.as_legacy_events(show_raw_agent_reasoning) {
+        for legacy in legacy_events {
             let legacy_event = Event {
                 id: turn_context.sub_id.clone(),
                 msg: legacy,
@@ -6384,11 +6383,17 @@ impl Session {
     }
 
     pub(crate) async fn recompute_token_usage(&self, turn_context: &TurnContext) {
-        let history = self.clone_history().await;
         let base_instructions = self.get_base_instructions().await;
-        let Some(estimated_total_tokens) =
-            history.estimate_token_count_with_base_instructions(&base_instructions)
-        else {
+        let (estimated_total_tokens, input_item_count) = {
+            let state = self.state.lock().await;
+            (
+                state
+                    .history
+                    .estimate_token_count_with_base_instructions(&base_instructions),
+                state.history.raw_items().len(),
+            )
+        };
+        let Some(estimated_total_tokens) = estimated_total_tokens else {
             return;
         };
         {
@@ -6418,7 +6423,7 @@ impl Session {
             info.last_usage_includes_reasoning = Some(true);
             state
                 .history
-                .set_token_info_with_boundary(Some(info), history.raw_items().len());
+                .set_token_info_with_boundary(Some(info), input_item_count);
         }
         self.set_auto_compact_window_estimated_prefill_for_scope(
             turn_context,
