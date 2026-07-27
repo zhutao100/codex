@@ -291,23 +291,17 @@ impl ChatWidget {
     }
 
     pub(super) fn finalize_turn_cells_as_failed(&mut self) {
-        let active_call_ids = self
+        if let Some(cell) = self
             .transcript
             .active_cell
             .as_ref()
             .and_then(|cell| cell.as_any().downcast_ref::<ExecCell>())
-            .map(|cell| {
-                cell.iter_calls()
-                    .map(|call| call.call_id.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for call_id in active_call_ids {
-            self.running_commands.remove(&call_id);
+        {
+            for call in cell.iter_calls() {
+                self.running_commands.remove(&call.call_id);
+            }
         }
-        for call_id in std::mem::take(&mut self.suppressed_exec_calls) {
-            self.running_commands.remove(&call_id);
-        }
+        self.suppressed_exec_calls.clear();
 
         self.finalize_active_cell_as_failed();
 
@@ -320,17 +314,46 @@ impl ChatWidget {
                 .then_with(|| left_id.cmp(right_id))
         });
         for (call_id, command) in pending_commands {
+            let RunningCommand {
+                command,
+                parsed_cmd,
+                source,
+                started_at,
+                has_cell,
+                mut output,
+            } = command;
+            let background = source == ExecCommandSource::UnifiedExecStartup;
+            if background && has_cell {
+                continue;
+            }
             let mut cell = new_active_exec_command(
                 call_id.clone(),
-                command.command,
-                command.parsed_cmd,
-                command.source,
+                command,
+                parsed_cmd,
+                source,
                 /*interaction_input*/ None,
-                self.config.animations,
+                self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
             );
-            cell.append_output(&call_id, &command.aggregated_output);
-            cell.mark_failed();
-            self.add_to_history(cell);
+            // A deferred background launch needs a row, but only its real exit completes it.
+            if background {
+                let call = &mut cell.group.calls[0];
+                call.start_time = Some(started_at);
+                call.output = Some(output);
+                self.add_to_history(cell);
+                continue;
+            }
+            output.exit_code = 1;
+            let completed = cell.complete_call(&call_id, output, started_at.elapsed());
+            debug_assert!(
+                completed,
+                "new interrupted exec cell should contain {call_id}"
+            );
+            if has_cell {
+                self.app_event_tx
+                    .send(AppEvent::CompleteBackgroundCommand(Box::new(cell)));
+            } else {
+                self.add_to_history(cell);
+            }
         }
     }
 
@@ -354,10 +377,6 @@ impl ChatWidget {
         // Ensure the status indicator is visible while the command runs.
         self.bottom_pane.ensure_status_indicator();
         let parsed_cmd = self.annotate_skill_reads_in_parsed_cmd(parsed_cmd);
-        self.running_commands.insert(
-            id.clone(),
-            RunningCommand::new(command.clone(), parsed_cmd.clone(), source),
-        );
         let command_display = command.join(" ");
         let should_suppress_unified_wait = is_wait_interaction
             && self
@@ -373,6 +392,7 @@ impl ChatWidget {
             self.suppressed_exec_calls.insert(id);
             return;
         }
+        let mut running = RunningCommand::new(command.clone(), parsed_cmd.clone(), source);
         // Keep an incompatible running cell mutable. The parallel call remains in
         // `running_commands` and renders as a standalone cell when it completes.
         let active_exec_is_running = self
@@ -394,21 +414,24 @@ impl ChatWidget {
                 /*interaction_input*/ None,
             )
         {
+            running.has_cell = true;
             self.bump_active_cell_revision();
         } else if !active_exec_is_running {
             self.flush_active_cell();
 
             self.transcript.active_cell = Some(Box::new(new_active_exec_command(
-                id,
+                id.clone(),
                 command,
                 parsed_cmd,
                 source,
                 /*interaction_input*/ None,
                 self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
             )));
+            running.has_cell = true;
             self.bump_active_cell_revision();
         }
 
+        self.running_commands.insert(id, running);
         self.request_redraw();
     }
 
@@ -456,7 +479,11 @@ impl ChatWidget {
         if self.suppressed_exec_calls.remove(&id) {
             return;
         }
-        let was_running = self.transcript.pending_command_rows.remove(&id) || running.is_some();
+        let pending_background_row = self.transcript.pending_command_rows.remove(&id);
+        let was_running = pending_background_row || running.is_some();
+        let has_cell = running
+            .as_ref()
+            .map_or(pending_background_row, |command| command.has_cell);
         let (command, parsed, source) = match running {
             Some(rc) => (rc.command, rc.parsed_cmd, rc.source),
             None => (event_command, event_parsed, source),
@@ -535,7 +562,7 @@ impl ChatWidget {
                 );
                 let completed = cell.complete_call(&id, output, duration);
                 debug_assert!(completed, "new exec cell should contain {id}");
-                if was_running {
+                if has_cell {
                     // Another item committed the running cell to history before this exit.
                     self.app_event_tx
                         .send(AppEvent::CompleteBackgroundCommand(Box::new(cell)));
@@ -543,11 +570,12 @@ impl ChatWidget {
                     self.app_event_tx
                         .send(AppEvent::InsertHistoryCell(Box::new(cell)));
                     self.request_redraw();
-                } else if let Some(active) = self
-                    .transcript
-                    .active_cell
-                    .as_mut()
-                    .and_then(|cell| cell.as_any_mut().downcast_mut::<ExecCell>())
+                } else if !was_running
+                    && let Some(active) = self
+                        .transcript
+                        .active_cell
+                        .as_mut()
+                        .and_then(|cell| cell.as_any_mut().downcast_mut::<ExecCell>())
                     && !active.is_active()
                     && active.is_exploring_cell()
                     && cell.is_exploring_cell()
