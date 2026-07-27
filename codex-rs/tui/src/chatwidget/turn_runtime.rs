@@ -216,6 +216,7 @@ impl ChatWidget {
         };
         self.clear_safety_buffering();
         self.update_task_running_state();
+        self.record_missing_turn_command_result();
         self.clear_turn_command_state();
         if !from_replay {
             let body = Notification::agent_turn_preview(&notification_response);
@@ -383,7 +384,8 @@ impl ChatWidget {
         // Drop preview-only stream tail content on any termination path before
         // failed-cell finalization, so transient tail cells are never persisted.
         self.clear_active_stream_tail();
-        // Ensure every started command is finalized even if cancellation prevented an end event.
+        self.record_missing_turn_command_result();
+        // Materialize deferred commands; surviving background commands keep their pending rows.
         self.finalize_turn_cells_as_failed();
         // Turn-scoped hook rows are transient live state; once the turn is over,
         // do not leave an orphaned running row behind if no matching completion
@@ -413,9 +415,12 @@ impl ChatWidget {
         self.maybe_show_pending_rate_limit_prompt();
     }
 
-    fn clear_turn_command_state(&mut self) {
+    fn record_missing_turn_command_result(&mut self) {
         self.transcript.missing_command_result |= !self.app_event_tx.view_focused()
             && self.running_commands.values().any(|cmd| cmd.ends_with_turn);
+    }
+
+    fn clear_turn_command_state(&mut self) {
         self.running_commands.clear();
         self.suppressed_exec_calls.clear();
         self.last_unified_wait = None;

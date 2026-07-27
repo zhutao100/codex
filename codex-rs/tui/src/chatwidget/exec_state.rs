@@ -5,6 +5,7 @@ use std::time::Instant;
 use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
 use codex_protocol::parse_command::ParsedCommand;
 
+use crate::exec_cell::CommandOutput;
 use crate::exec_cell::PendingLine;
 use crate::exec_cell::plain_output_text;
 use crate::exec_command::split_command_string;
@@ -15,7 +16,8 @@ pub(super) struct RunningCommand {
     pub(super) source: ExecCommandSource,
     pub(super) ends_with_turn: bool,
     pub(super) started_at: Instant,
-    pub(super) aggregated_output: String,
+    pub(super) has_cell: bool,
+    pub(super) output: CommandOutput,
 }
 
 impl RunningCommand {
@@ -31,12 +33,16 @@ impl RunningCommand {
             source,
             ends_with_turn,
             started_at: Instant::now(),
-            aggregated_output: String::new(),
+            has_cell: false,
+            output: CommandOutput::default(),
         }
     }
 
     pub(super) fn append_output(&mut self, chunk: &str) {
-        self.aggregated_output.push_str(chunk);
+        // A committed launch row uses the completion payload, not the interruption buffer.
+        if !self.has_cell || self.source != ExecCommandSource::UnifiedExecStartup {
+            self.output.append_live_output(chunk);
+        }
     }
 }
 

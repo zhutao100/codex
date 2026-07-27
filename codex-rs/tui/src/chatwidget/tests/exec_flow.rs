@@ -699,10 +699,17 @@ async fn interrupt_parallel_exec_cascade_materializes_every_started_command() {
     begin_exec(&mut chat, "call-log", "git log --oneline -n 3");
     exec_output_delta(&mut chat, "call-log", "partial log\n");
     begin_exec(&mut chat, "call-pwd", "pwd");
+    let background = begin_unified_exec_startup(&mut chat, "call-bg", "proc-bg", "echo background");
+    exec_output_delta(&mut chat, "call-bg", "partial background\n");
+    assert_eq!(
+        chat.running_commands["call-bg"].output.line_counts(),
+        (1, 1)
+    );
 
     handle_turn_interrupted(&mut chat, "turn-1");
 
-    let command_cells = drain_insert_history(&mut rx)
+    let cells = drain_insert_history(&mut rx);
+    let command_cells = cells
         .iter()
         .map(|lines| lines_to_single_string(lines))
         .map(|cell| cell.trim_start_matches('\n').to_string())
@@ -721,6 +728,117 @@ async fn interrupt_parallel_exec_cascade_materializes_every_started_command() {
             "• Ran pwd\n  └ (no output)\n".to_string(),
         ]
     );
+    assert!(
+        cells
+            .iter()
+            .any(|cell| { lines_to_single_string(cell).contains("Running echo background") })
+    );
+    end_exec(
+        &mut chat,
+        background,
+        "background\n",
+        "",
+        /*exit_code*/ 0,
+    );
+    let result = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
+        AppEvent::CompleteBackgroundCommand(cell) => Some(cell),
+        _ => None,
+    });
+    let result = result.expect("late background exit should update its existing row");
+    let call = result.iter_calls().next().expect("background call");
+    assert_eq!(call.call_id, "call-bg");
+    assert_eq!(call.output.as_ref().expect("command output").exit_code, 0);
+}
+
+#[tokio::test]
+async fn interrupted_parked_view_requests_recovery_for_deferred_foreground_command() {
+    let (mut chat, _events, _operations) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    chat.app_event_tx
+        .view_id()
+        .set_parked_key(Some(crate::backend_id::ThreadKey {
+            backend_id: crate::backend_id::BackendId::new(),
+            thread_id,
+        }));
+    chat.on_task_started();
+    begin_unified_exec_startup(&mut chat, "call-bg", "proc-bg", "sleep 5");
+    begin_exec(&mut chat, "call-foreground", "git status --short");
+    assert!(!chat.running_commands["call-foreground"].has_cell);
+
+    handle_turn_interrupted(&mut chat, "turn-1");
+
+    assert!(chat.transcript.missing_command_result);
+}
+
+#[tokio::test]
+async fn deferred_command_completion_does_not_flush_a_parked_reply_preview() {
+    let (mut chat, _events, _operations) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    chat.on_task_started();
+    begin_exec(&mut chat, "call-status", "git status --short");
+    let deferred = begin_exec(&mut chat, "call-log", "git log --oneline");
+    assert!(!chat.running_commands["call-log"].has_cell);
+    chat.app_event_tx
+        .view_id()
+        .set_parked_key(Some(crate::backend_id::ThreadKey {
+            backend_id: crate::backend_id::BackendId::new(),
+            thread_id,
+        }));
+    chat.on_agent_message_delta("Partial reply".to_string());
+    assert!(chat.active_cell_is_stream_tail());
+
+    end_exec(
+        &mut chat,
+        deferred,
+        "log output\n",
+        "",
+        /*exit_code*/ 0,
+    );
+
+    assert!(chat.active_cell_is_stream_tail());
+    assert!(!chat.interrupts.is_empty());
+    complete_assistant_message(
+        &mut chat,
+        "reply",
+        "Partial reply completed.",
+        /*phase*/ None,
+    );
+    assert!(!chat.running_commands.contains_key("call-log"));
+}
+
+#[tokio::test]
+async fn deferred_parallel_exec_bounds_streamed_output() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.on_task_started();
+
+    begin_exec(&mut chat, "call-status", "git status --short --branch");
+    begin_exec(&mut chat, "call-log", "git log --oneline -n 3");
+    let oversized_output = (0..100_000)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    assert!(oversized_output.len() > 1024 * 1024);
+
+    exec_output_delta(&mut chat, "call-log", &oversized_output);
+
+    assert_eq!(
+        chat.running_commands
+            .get("call-log")
+            .expect("deferred command")
+            .output
+            .line_counts(),
+        (100_000, 100)
+    );
+
+    handle_turn_interrupted(&mut chat, "turn-1");
+
+    let log_cell = drain_insert_history(&mut rx)
+        .iter()
+        .map(|lines| lines_to_single_string(lines))
+        .find(|cell| cell.contains("git log --oneline -n 3"))
+        .expect("deferred command cell");
+    assert_chatwidget_snapshot!("deferred_parallel_exec_bounded_output", log_cell);
 }
 
 #[tokio::test]
@@ -933,6 +1051,15 @@ async fn unified_exec_late_exit_updates_the_original_row() -> color_eyre::Result
     let slow = begin_unified_exec_startup(&mut chat, "slow", "1", "sleep 20; echo marker; exit 1");
     let started = active_blob(&chat);
     let quick = begin_unified_exec_startup(&mut chat, "quick", "2", "echo quick");
+    exec_output_delta(&mut chat, "slow", "still running\n");
+    assert_eq!(chat.running_commands["slow"].output.line_counts(), (0, 0));
+    let slow_process = chat
+        .unified_exec_processes
+        .iter()
+        .find(|process| process.call_id == "slow")
+        .expect("slow process footer");
+    assert_eq!(slow_process.recent_lines(), ["still running"]);
+
     end_exec(&mut chat, quick, "quick\n", "", /*exit_code*/ 0);
     complete_assistant_message(&mut chat, "msg-1", "Finished.", /*phase*/ None);
     chat.on_task_complete(
