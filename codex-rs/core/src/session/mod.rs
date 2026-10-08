@@ -265,6 +265,7 @@ mod config_refresh;
 pub(crate) mod context_window;
 mod daemon_recovery;
 mod environment;
+mod event_dispatch;
 mod executor_discovery;
 pub(crate) use executor_discovery::ExecutorDiscovery;
 mod extension_interruption;
@@ -316,6 +317,7 @@ use self::code_mode_warning::unsupported_code_mode_warning;
 use self::compaction_replacement::CompactedHistoryReplacement;
 pub(crate) use self::compaction_replacement::PrefixCompactionInstallation;
 pub(crate) use self::environment::ThreadEnvironmentDefaults;
+use self::event_dispatch::RealtimeMirrorEvent;
 #[cfg(test)]
 use self::handlers::submission_dispatch_span;
 use self::handlers::submission_loop;
@@ -340,11 +342,8 @@ pub(crate) use self::step_activation::SettingsOutcome;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
 use self::turn::PreparedToolRecommendations;
-use self::turn::RealtimeEventText;
-use self::turn::agent_message_text;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
-use self::turn::realtime_text_for_event;
 use self::turn_context::TurnContext;
 #[cfg(test)]
 mod rollout_reconstruction_tests;
@@ -2897,13 +2896,21 @@ impl Session {
                 .await
                 .replace(error.clone());
         }
-        let legacy_source = msg.clone();
+        let legacy_events = msg.as_legacy_events(self.show_raw_agent_reasoning());
+        let realtime_event = RealtimeMirrorEvent::from_event(&msg);
+        // Only terminal callbacks need the original event after delivery.
+        let post_send_event =
+            if matches!(&msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)) {
+                Some(msg.clone())
+            } else {
+                None
+            };
         self.services
             .rollout_thread_trace
-            .record_codex_turn_event(&turn_context.sub_id, &legacy_source);
+            .record_codex_turn_event(&turn_context.sub_id, &msg);
         self.services
             .rollout_thread_trace
-            .record_tool_call_event(turn_context.sub_id.clone(), &legacy_source);
+            .record_tool_call_event(turn_context.sub_id.clone(), &msg);
         let event = Event {
             id: turn_context.sub_id.clone(),
             msg,
@@ -2927,8 +2934,8 @@ impl Session {
                 .track_guardian_session_event(self.thread_id, &event);
         }
         let timing = &turn_context.turn_timing_state;
-        if let Some(matched) =
-            timing.match_published_assistant_text(&turn_context.sub_id, &legacy_source)
+        if let Some(mut matched) =
+            timing.match_published_assistant_text(&turn_context.sub_id, &event.msg)
         {
             let observation = Box::pin(self.send_event_raw_with_persistence(
                 event,
@@ -2949,15 +2956,16 @@ impl Session {
             ))
             .await;
         }
-        self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
-            .await;
-        self.maybe_mirror_event_text_to_realtime(&legacy_source)
-            .await;
-        self.maybe_clear_realtime_handoff_for_event(&legacy_source)
-            .await;
+        if let Some(msg) = &post_send_event {
+            self.maybe_publish_terminal_agent_result(turn_context, msg)
+                .await;
+        }
+        self.maybe_mirror_event_to_realtime(realtime_event).await;
+        if let Some(msg) = &post_send_event {
+            self.maybe_clear_realtime_handoff_for_event(msg).await;
+        }
 
-        let show_raw_agent_reasoning = self.show_raw_agent_reasoning();
-        for legacy in legacy_source.as_legacy_events(show_raw_agent_reasoning) {
+        for legacy in legacy_events {
             self.services
                 .rollout_thread_trace
                 .record_tool_call_event(turn_context.sub_id.clone(), &legacy);
@@ -3083,56 +3091,6 @@ impl Session {
         };
         if let Some((reporter, outcome)) = reporter.zip(host_outcome) {
             reporter.report(outcome).await;
-        }
-    }
-
-    async fn maybe_mirror_event_text_to_realtime(&self, msg: &EventMsg) {
-        if self.conversation.running_state().await.is_none() {
-            return;
-        }
-        match msg {
-            EventMsg::ItemStarted(event) => {
-                if let TurnItem::AgentMessage(item) = &event.item {
-                    self.conversation
-                        .register_handoff_stream_item(
-                            item.id.clone(),
-                            item.phase.clone(),
-                            agent_message_text(item),
-                        )
-                        .await;
-                }
-                return;
-            }
-            EventMsg::AgentMessageContentDelta(event) => {
-                if let Err(err) = self
-                    .conversation
-                    .stream_handoff_delta(&event.item_id, event.delta.clone())
-                    .await
-                {
-                    debug!("failed to stream event text to realtime conversation: {err}");
-                }
-                return;
-            }
-            EventMsg::ItemCompleted(event) => {
-                if let TurnItem::AgentMessage(item) = &event.item
-                    && self.conversation.finish_handoff_stream_item(&item.id).await
-                {
-                    return;
-                }
-            }
-            _ => {}
-        }
-        let result = match realtime_text_for_event(msg) {
-            Some(RealtimeEventText::Handoff(text, phase)) => {
-                self.conversation.handoff_out(text, phase).await
-            }
-            Some(RealtimeEventText::QuietReasoning(text)) => {
-                self.conversation.send_reasoning_status(&text).await
-            }
-            None => return,
-        };
-        if let Err(err) = result {
-            debug!("failed to mirror event text to realtime conversation: {err}");
         }
     }
 

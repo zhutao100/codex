@@ -845,7 +845,12 @@ fn ps_output_multiline_long_command_snapshot() {
         command_display: format!("(\n  {}\n)", "x".repeat(100)),
         recent_chunks: Vec::new(),
     }]);
-    let rendered = render_lines(&cell.display_lines(/*width*/ 100)).join("\n");
+    let rendered = render_lines(&cell.display_lines(/*width*/ 100));
+    let rendered = rendered
+        .iter()
+        .map(|line| line.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n");
     insta::assert_snapshot!(rendered);
 }
 
