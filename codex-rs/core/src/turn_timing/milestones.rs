@@ -198,11 +198,11 @@ impl TurnTimingState {
     pub(crate) fn match_published_assistant_text<'a>(
         &'a self,
         turn_id: &str,
-        msg: &'a EventMsg,
+        msg: &EventMsg,
     ) -> Option<MatchedAssistantText<'a>> {
         let bound = self.milestone_watches.get()?;
         let watch = bound.watches.assistant_text()?;
-        let matches = |item_id: &'a str, text: &str| {
+        let matches = |item_id: &str, text: &str| {
             if text.is_empty() {
                 return None;
             }
@@ -221,10 +221,10 @@ impl TurnTimingState {
                     response_id: origin.response_id.as_deref(),
                     item_id,
                 })
-                .then_some(MatchedAssistantText {
+                .then(|| MatchedAssistantText {
                     bound,
                     origin,
-                    item_id,
+                    item_id: item_id.to_owned(),
                 })
         };
         let item = match msg {
@@ -248,12 +248,12 @@ impl TurnTimingState {
 pub(crate) struct MatchedAssistantText<'a> {
     bound: &'a BoundMilestoneWatches,
     origin: ResponseOrigin,
-    item_id: &'a str,
+    item_id: String,
 }
 
 impl MatchedAssistantText<'_> {
     pub(crate) fn capture(
-        &self,
+        &mut self,
         timing: &TurnTimingState,
         thread_id: ThreadId,
         turn_id: &str,
@@ -263,7 +263,7 @@ impl MatchedAssistantText<'_> {
         capture.capture(watch, Instant::now, TurnProfileState::path_at, || {
             MilestoneSourceId::AssistantText {
                 response_id: self.origin.response_id.as_deref().map(str::to_owned),
-                item_id: self.item_id.to_owned(),
+                item_id: std::mem::take(&mut self.item_id),
             }
         })
     }
