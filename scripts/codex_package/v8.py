@@ -3,6 +3,7 @@
 import os
 import sys
 
+from .local_v8 import fetch_codex_v8_artifacts as fetch_codex_v8_artifacts
 from .targets import REPO_ROOT
 
 sys.path.insert(0, str(REPO_ROOT / "codex-rs/scripts"))
