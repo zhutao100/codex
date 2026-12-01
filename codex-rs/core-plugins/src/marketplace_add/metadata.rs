@@ -5,6 +5,7 @@ use crate::marketplace::validate_marketplace_root;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::MarketplaceConfigUpdate;
 use codex_config::record_user_marketplace;
+use codex_config::types::resolve_local_marketplace_path;
 use codex_utils_path::paths_match_after_normalization;
 use std::fs;
 use std::io::ErrorKind;
@@ -183,9 +184,10 @@ impl MarketplaceInstallMetadata {
                 .get("source")
                 .and_then(toml::Value::as_str)
                 .is_some_and(|source| match &self.source {
-                    InstalledMarketplaceSource::Local { path } => {
-                        paths_match_after_normalization(source, path)
-                    }
+                    InstalledMarketplaceSource::Local { path } => paths_match_after_normalization(
+                        resolve_local_marketplace_path(source),
+                        path,
+                    ),
                     InstalledMarketplaceSource::Git { url, .. } => source == url,
                 })
             && marketplace.get("ref").and_then(toml::Value::as_str) == self.ref_name()

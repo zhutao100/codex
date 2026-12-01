@@ -87,6 +87,41 @@ fn validate_source(stack: &ConfigLayerStack, source: &MarketplaceSource) -> Resu
 }
 
 #[test]
+fn home_relative_local_marketplace_is_discovered_and_matches_its_allowlist() {
+    use crate::installed_marketplaces::installed_marketplace_roots_from_layer_stack;
+    use codex_utils_absolute_path::AbsolutePathBufGuard;
+
+    let home = TempDir::new().expect("home");
+    let codex_home = home.path().join("codex-home");
+    let catalog = AbsolutePathBuf::from_absolute_path(home.path().join("catalog"))
+        .expect("absolute marketplace path");
+    let manifest_dir = catalog.as_path().join(".agents/plugins");
+    fs::create_dir_all(&manifest_dir).expect("create marketplace directory");
+    fs::write(
+        manifest_dir.join("marketplace.json"),
+        r#"{"name":"fixture","plugins":[]}"#,
+    )
+    .expect("write marketplace manifest");
+
+    let path = toml::Value::String(catalog.to_string_lossy().into_owned());
+    let stack = config_layer_stack_with_user_config(
+        &format!(
+            "[marketplaces]\nrestrict_to_allowed_sources = true\n\
+             [marketplaces.allowed_sources.fixture]\nsource = 'local'\npath = {path}"
+        ),
+        Some((
+            "[marketplaces.fixture]\nsource_type = 'local'\nsource = '~/catalog'",
+            AbsolutePathBuf::from_absolute_path(codex_home.join("config.toml"))
+                .expect("absolute config path"),
+        )),
+    );
+    let roots = AbsolutePathBufGuard::with_home_directory(home.path(), || {
+        installed_marketplace_roots_from_layer_stack(&stack, &codex_home)
+    });
+    assert_eq!(roots, vec![catalog]);
+}
+
+#[test]
 fn exact_git_rule_matches_url_and_ref() {
     let stack = config_layer_stack(
         r#"
