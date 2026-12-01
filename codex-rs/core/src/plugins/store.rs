@@ -2,6 +2,8 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_absolute_path::AbsolutePathBufGuard;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
@@ -79,7 +81,19 @@ impl PluginStore {
 
     pub fn config(&self) -> Result<ConfigToml> {
         match fs::read_to_string(self.home.join("config.toml")) {
-            Ok(contents) => toml::from_str(&contents).context("invalid config.toml"),
+            Ok(contents) => {
+                let _guard = AbsolutePathBufGuard::new(&self.home);
+                let mut config: ConfigToml =
+                    toml::from_str(&contents).context("invalid config.toml")?;
+                for marketplace in config.marketplaces.values_mut() {
+                    if let Some(source) =
+                        AbsolutePathBuf::expand_home_directory(&marketplace.source)
+                    {
+                        marketplace.source = source;
+                    }
+                }
+                Ok(config)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ConfigToml::default()),
             Err(err) => Err(err.into()),
         }
@@ -336,4 +350,43 @@ fn copy_package(root: &Path, source: &Path, destination: &Path) -> Result<()> {
     }
     fs::set_permissions(destination, fs::metadata(source)?.permissions())?;
     Ok(())
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use tempfile::tempdir;
+
+    #[test]
+    fn config_resolves_home_relative_files_and_marketplace_sources() -> Result<()> {
+        let home = dirs::home_dir().expect("home directory");
+        let codex_home = tempdir()?;
+        fs::write(
+            codex_home.path().join("config.toml"),
+            r#"
+model_instructions_file = "~/instructions.md"
+[marketplaces.fixture]
+source_type = "local"
+source = "~/catalog"
+"#,
+        )?;
+        let config = PluginStore::new(codex_home.path().to_path_buf()).config()?;
+        assert_eq!(
+            (config.model_instructions_file, config.marketplaces),
+            (
+                Some(AbsolutePathBuf::from_absolute_path(
+                    home.join("instructions.md")
+                )?),
+                BTreeMap::from([(
+                    "fixture".to_string(),
+                    MarketplaceConfig {
+                        source_type: MarketplaceSourceType::Local,
+                        source: home.join("catalog"),
+                    },
+                )]),
+            )
+        );
+        Ok(())
+    }
 }

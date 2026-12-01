@@ -33,6 +33,12 @@ Layers with a `disabled_reason` are still surfaced for UI, but are ignored when
 computing the effective config and origins metadata. This is what
 `ConfigLayerStack::effective_config()` implements.
 
+## Home-relative paths
+
+On macOS and Linux, use `~/...` for path-valued settings such as `model_instructions_file`, local `marketplaces.<name>.source` entries, and quoted project trust keys such as `[projects."~/src/repo"]`. These refer to the user's home directory, not `CODEX_HOME`. `$HOME` and `~user` are not expanded.
+
+Project keys are expanded before layers merge so normal precedence applies. If both spellings occur in one layer, the explicit absolute key wins, including when Codex saves a new trust decision.
+
 ## Typical usage
 
 Most callers want the effective config plus metadata:

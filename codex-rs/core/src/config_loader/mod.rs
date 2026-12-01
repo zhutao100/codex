@@ -623,9 +623,36 @@ pub(crate) fn resolve_relative_paths_in_config_toml(
 
     let mut merged = copy_shape_from_original(&value_from_config_toml, &resolved_value);
 
+    normalize_home_relative_project_keys(&mut merged);
     normalize_vscode_theme_path_in_toml(&mut merged, base_dir)?;
 
     Ok(merged)
+}
+
+fn normalize_home_relative_project_keys(config: &mut TomlValue) {
+    let Some(projects) = config.get_mut("projects").and_then(TomlValue::as_table_mut) else {
+        return;
+    };
+    let aliases: Vec<_> = projects
+        .keys()
+        .filter_map(|key| {
+            let path = AbsolutePathBuf::expand_home_directory(Path::new(key))
+                .filter(|path| path.is_absolute())?;
+            let path = AbsolutePathBuf::from_absolute_path(path).ok()?;
+            Some((
+                key.clone(),
+                path.into_path_buf().into_os_string().into_string().ok()?,
+            ))
+        })
+        .collect();
+    for (alias, absolute) in aliases {
+        // An explicit absolute entry wins within a layer, including when a trust edit writes it.
+        if !projects.contains_key(&absolute)
+            && let Some(entry) = projects.remove(&alias)
+        {
+            projects.insert(absolute, entry);
+        }
+    }
 }
 
 fn normalize_vscode_theme_path_in_toml(value: &mut TomlValue, base_dir: &Path) -> io::Result<()> {
@@ -893,6 +920,33 @@ foo = "xyzzy"
         );
         expected_toml_value.insert("foo".to_string(), TomlValue::String("xyzzy".to_string()));
         assert_eq!(normalized_toml_value, TomlValue::Table(expected_toml_value));
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn home_relative_project_keys_follow_layer_precedence() -> anyhow::Result<()> {
+        let home = dirs::home_dir().expect("home directory");
+        let project = home.join("codex-path-fixture");
+        let key = TomlValue::String(project.to_str().expect("UTF-8 path").to_string());
+        let tmp = tempdir()?;
+        let lower = format!("[projects.{key}]\ntrust_level = 'untrusted'\n");
+        let alias = "[projects.'~/codex-path-fixture']\ntrust_level = 'trusted'\n";
+        for (user, expected) in [
+            (alias.to_string(), TrustLevel::Trusted),
+            (format!("{alias}{lower}"), TrustLevel::Untrusted),
+        ] {
+            let mut merged = toml::from_str(&lower)?;
+            let user = resolve_relative_paths_in_config_toml(toml::from_str(&user)?, tmp.path())?;
+            merge_toml_values(&mut merged, &user);
+            let config: ConfigToml = merged.try_into()?;
+            assert_eq!(
+                config.get_active_project(&project),
+                Some(crate::config::ProjectConfig {
+                    trust_level: Some(expected),
+                })
+            );
+        }
         Ok(())
     }
 

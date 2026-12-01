@@ -22,25 +22,25 @@ use ts_rs::TS;
 pub struct AbsolutePathBuf(PathBuf);
 
 impl AbsolutePathBuf {
-    fn maybe_expand_home_directory(path: &Path) -> PathBuf {
-        let Some(path_str) = path.to_str() else {
-            return path.to_path_buf();
-        };
+    /// Expands a leading `~` without resolving other relative paths.
+    pub fn expand_home_directory(path: &Path) -> Option<PathBuf> {
         if cfg!(not(target_os = "windows"))
-            && let Some(home) = home_dir()
+            && let Some(rest) = path.to_str()?.strip_prefix('~')
+            && (rest.is_empty() || rest.starts_with('/'))
         {
-            if path_str == "~" {
-                return home;
-            }
-            if let Some(rest) = path_str.strip_prefix("~/") {
-                let rest = rest.trim_start_matches('/');
-                if rest.is_empty() {
-                    return home;
-                }
-                return home.join(rest);
-            }
+            let home = home_dir()?;
+            let rest = rest.trim_start_matches('/');
+            return Some(if rest.is_empty() {
+                home
+            } else {
+                home.join(rest)
+            });
         }
-        path.to_path_buf()
+        None
+    }
+
+    fn maybe_expand_home_directory(path: &Path) -> PathBuf {
+        Self::expand_home_directory(path).unwrap_or_else(|| path.to_path_buf())
     }
 
     pub fn resolve_path_against_base<P: AsRef<Path>, B: AsRef<Path>>(

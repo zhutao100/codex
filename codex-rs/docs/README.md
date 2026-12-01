@@ -12,7 +12,7 @@ Start with the topic needed for the change. The implementation and its tests def
 |Build an app-server client|[App-server contract](../app-server/README.md)|
 |Continue unfinished design work|[Active plans](dev_plans/README.md)|
 
-For configuration fields, consult `ConfigToml` in [configuration loading](../core/src/config/mod.rs) and the generated [configuration schema](../core/config.schema.json); feature docs explain custom settings and their interactions. Defaults resolved from model metadata or runtime state are not all represented by schema defaults.
+For configuration fields, consult `ConfigToml` in [configuration loading](../core/src/config/mod.rs), the [path resolution rules](../core/src/config_loader/README.md#home-relative-paths), and the generated [configuration schema](../core/config.schema.json). Feature docs explain custom settings and their interactions. Defaults resolved from model metadata or runtime state are not all represented by schema defaults.
 
 ## Keep this index useful
 
