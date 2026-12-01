@@ -5,6 +5,7 @@ use super::layer_io;
 use super::load_config_toml_for_required_layer_raw;
 use super::load_requirements_toml;
 use super::load_root_checkout_project_config;
+use super::normalize_home_relative_project_keys;
 use super::project_discovery;
 use super::project_root_markers_from_config;
 use super::project_trust_context;
@@ -123,9 +124,11 @@ pub(super) async fn load_local_config_layers_with_overrides(
     let user =
         load_config_toml_for_required_layer_raw(fs, &user_file, /*strict_config*/ false).await?;
 
-    let mut discovery_config = TomlValue::Table(toml::map::Map::new());
-    merge_toml_values(&mut discovery_config, &system.toml);
-    merge_toml_values(&mut discovery_config, &user.toml);
+    let mut discovery_config = system.toml.clone();
+    normalize_home_relative_project_keys(&mut discovery_config);
+    let mut discovery_user_config = user.toml.clone();
+    normalize_home_relative_project_keys(&mut discovery_user_config);
+    merge_toml_values(&mut discovery_config, &discovery_user_config);
     let trusted_broker_config =
         credential_broker_trusted_config(&discovery_config, &[], &loaded_managed);
     // Managed file and MDM values also govern the project boundary and trust.

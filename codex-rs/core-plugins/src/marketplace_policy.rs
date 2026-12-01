@@ -22,6 +22,7 @@ use codex_config::types::MarketplaceConfig;
 use codex_config::types::MarketplaceSourceType;
 use codex_config::types::PluginConfig;
 use codex_config::types::PluginsConfigToml;
+use codex_config::types::resolve_local_marketplace_path;
 use codex_plugin::PluginId;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path::paths_match_after_normalization;
@@ -461,7 +462,7 @@ fn configured_marketplace_source(
         .ok_or_else(|| format!("configured marketplace `{marketplace_name}` is missing source"))?;
     match source_type {
         MarketplaceSourceType::Local => Ok(MarketplaceSource::Local {
-            path: PathBuf::from(source),
+            path: resolve_local_marketplace_path(&source),
         }),
         MarketplaceSourceType::Git => {
             let parsed = parse_marketplace_source(&source, ref_name).map_err(|err| {
@@ -530,9 +531,9 @@ fn managed_marketplace_config_name(
     let path = marketplace
         .get("source")
         .and_then(toml::Value::as_str)
-        .map(Path::new)
+        .map(resolve_local_marketplace_path)
         .filter(|path| path.is_absolute())?;
-    managed_local_marketplace_name(codex_home, path)
+    managed_local_marketplace_name(codex_home, &path)
 }
 
 fn managed_local_marketplace_name(codex_home: &Path, root: &Path) -> Option<&'static str> {

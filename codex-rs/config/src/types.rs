@@ -32,6 +32,8 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU64;
+use std::path::Path;
+use std::path::PathBuf;
 
 use codex_utils_redacted_string::RedactedString;
 use schemars::JsonSchema;
@@ -1338,6 +1340,12 @@ pub struct MarketplaceConfig {
 pub enum MarketplaceSourceType {
     Git,
     Local,
+}
+
+/// Expands a configured local source's home prefix without changing other relative paths.
+pub fn resolve_local_marketplace_path(source: &str) -> PathBuf {
+    let path = Path::new(source);
+    AbsolutePathBuf::expand_home_directory(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema)]

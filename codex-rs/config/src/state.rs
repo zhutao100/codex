@@ -15,6 +15,7 @@ use crate::ConfigLayerSource;
 use crate::ProfileV2Name;
 use crate::guardian_policy::GuardianFallbackLayer;
 use crate::guardian_policy::copy_guardian_requirements;
+use crate::loader::normalize_home_relative_project_keys;
 use crate::shell_environment_policy::validate_shell_environment_policy_filter_config;
 use crate::types::AppsConfigToml;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -638,8 +639,9 @@ impl ConfigLayerStack {
         &self,
         config_toml: &AbsolutePathBuf,
         profile: Option<&ProfileV2Name>,
-        user_config: TomlValue,
+        mut user_config: TomlValue,
     ) -> std::io::Result<Self> {
+        normalize_home_relative_project_keys(&mut user_config);
         let user_layer = ConfigLayerEntry::new(
             ConfigLayerSource::User {
                 file: config_toml.clone(),

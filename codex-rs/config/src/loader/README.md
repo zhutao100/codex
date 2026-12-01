@@ -45,6 +45,12 @@ managed layers remain above project and session layers in the final stack.
 Executor-local reads use their own system, base-user, and legacy managed sources;
 they do not include cloud config, selected profiles, or session flags.
 
+## Home-relative paths
+
+Use `~/...` for path-valued settings such as `model_instructions_file`, local `marketplaces.<name>.source` entries, and quoted project trust keys such as `[projects."~/src/repo"]`. These refer to the user's home directory, not `CODEX_HOME`. `$HOME` and `~user` are not expanded, and Git marketplace sources are not interpreted as paths.
+
+Project keys are expanded before layers merge so normal precedence applies. If both spellings occur in one layer, the explicit absolute key wins, including when Codex saves a new trust decision. Executor-local discovery expands keys for trust decisions without changing the raw layers it returns.
+
 Layers with a `disabled_reason` are still surfaced for UI, but are ignored when
 computing the effective config and origins metadata. This is what
 `ConfigLayerStack::effective_config()` implements.

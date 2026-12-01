@@ -1747,7 +1747,38 @@ pub fn resolve_relative_paths_in_config_toml(
     })?;
 
     apply_resolved_values(&mut value_from_config_toml, resolved_value);
+    normalize_home_relative_project_keys(&mut value_from_config_toml);
     Ok(value_from_config_toml)
+}
+
+pub(crate) fn normalize_home_relative_project_keys(config: &mut TomlValue) {
+    let Some(projects) = config.get_mut("projects").and_then(TomlValue::as_table_mut) else {
+        return;
+    };
+    let aliases: Vec<_> = projects
+        .keys()
+        .filter_map(|key| {
+            let path = AbsolutePathBuf::expand_home_directory(Path::new(key))?;
+            let path = AbsolutePathBuf::from_absolute_path_checked(path).ok()?;
+            Some((
+                key.clone(),
+                normalize_project_trust_lookup_key(
+                    path.into_path_buf().into_os_string().into_string().ok()?,
+                ),
+            ))
+        })
+        .collect();
+    for (alias, absolute) in aliases {
+        // An explicit absolute entry wins within a layer, including when a trust edit writes it.
+        let has_absolute = projects.contains_key(&absolute)
+            || (cfg!(windows)
+                && projects
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(&absolute)));
+        if !has_absolute && let Some(entry) = projects.remove(&alias) {
+            projects.insert(absolute, entry);
+        }
+    }
 }
 
 /// Update values in the original tree while preserving unknown keys and omitting defaults

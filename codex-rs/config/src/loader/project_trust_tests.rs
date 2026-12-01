@@ -17,6 +17,7 @@ use crate::loader::test_support::write_project_config;
 use crate::merge::merge_toml_values;
 use codex_protocol::config_types::TrustLevel;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_absolute_path::AbsolutePathBufGuard;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
 use tempfile::tempdir;
@@ -641,6 +642,65 @@ fn disabled_credential_broker_preserves_project_shell_settings() {
         )
         .expect("valid expected config")
     );
+}
+
+#[test]
+fn home_relative_project_keys_follow_precedence_in_both_loaders() -> anyhow::Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let codex_home = home.join("codex-home");
+    let project = home.join("project");
+    let dot_codex = project.join(".codex");
+    std::fs::create_dir_all(&codex_home)?;
+    std::fs::create_dir_all(&dot_codex)?;
+    std::fs::write(project.join(".project-root"), "")?;
+    std::fs::write(dot_codex.join(CONFIG_TOML_FILE), "model = 'project-model'")?;
+
+    let key = TomlValue::String(project_trust_key(&project));
+    let absolute_entry = format!("[projects.{key}]\ntrust_level = 'untrusted'\n");
+    let system_config = home.join("system.toml");
+    std::fs::write(&system_config, &absolute_entry)?;
+    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
+    overrides.system_config_path = Some(system_config);
+    overrides.system_requirements_path = Some(home.join("missing-requirements.toml"));
+    let cwd = AbsolutePathBuf::from_absolute_path(&project)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+
+    AbsolutePathBufGuard::with_home_directory(&home, || {
+        runtime.block_on(async {
+            let alias = "[projects.'~/project']\ntrust_level = 'trusted'\n";
+            for (extra_entry, enabled) in [("", true), (absolute_entry.as_str(), false)] {
+                std::fs::write(
+                    codex_home.join(CONFIG_TOML_FILE),
+                    format!("project_root_markers = ['.project-root']\n{alias}{extra_entry}"),
+                )?;
+                let stack = load_layers(&codex_home, cwd.clone(), overrides.clone()).await?;
+                let local = local::load_local_config_layers_with_overrides(
+                    &TestFileSystem,
+                    &codex_home,
+                    &cwd,
+                    &overrides,
+                )
+                .await?;
+                assert_eq!(
+                    (
+                        stack
+                            .layers_low_to_high()
+                            .any(|layer| matches!(layer.name, ConfigLayerSource::Project { .. })),
+                        local
+                            .config
+                            .layers
+                            .iter()
+                            .any(|layer| matches!(layer.source, ConfigLayerSource::Project { .. })),
+                    ),
+                    (enabled, enabled)
+                );
+            }
+            Ok(())
+        })
+    })
 }
 
 #[tokio::test]

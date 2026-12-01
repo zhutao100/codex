@@ -25,22 +25,26 @@ mod system_aliases;
 pub struct AbsolutePathBuf(PathBuf);
 
 impl AbsolutePathBuf {
+    /// Expands a leading `~` without resolving other relative paths.
+    pub fn expand_home_directory(path: &Path) -> Option<PathBuf> {
+        let rest = path.to_str()?.strip_prefix('~')?;
+        let rest = if rest.is_empty() || rest.starts_with('/') {
+            rest.trim_start_matches('/')
+        } else if cfg!(windows) && rest.starts_with('\\') {
+            rest.trim_start_matches('\\')
+        } else {
+            return None;
+        };
+        let home = AbsolutePathBufGuard::home_directory()?;
+        Some(if rest.is_empty() {
+            home
+        } else {
+            home.join(rest)
+        })
+    }
+
     fn maybe_expand_home_directory(path: &Path) -> PathBuf {
-        if let Some(path_str) = path.to_str()
-            && let Some(rest) = path_str.strip_prefix('~')
-            && let Some(home) = AbsolutePathBufGuard::home_directory()
-        {
-            if rest.is_empty() {
-                return home;
-            } else if let Some(rest) = rest.strip_prefix('/') {
-                return home.join(rest.trim_start_matches('/'));
-            } else if cfg!(windows)
-                && let Some(rest) = rest.strip_prefix('\\')
-            {
-                return home.join(rest.trim_start_matches('\\'));
-            }
-        }
-        path.to_path_buf()
+        Self::expand_home_directory(path).unwrap_or_else(|| path.to_path_buf())
     }
 
     pub fn resolve_path_against_base<P: AsRef<Path>, B: AsRef<Path>>(
