@@ -2,6 +2,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use codex_config::ConfigLayerStack;
+use codex_config::types::resolve_local_marketplace_path;
 use codex_plugin::validate_plugin_segment;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use tracing::warn;
@@ -72,7 +73,7 @@ pub fn resolve_configured_marketplace_root(
             .get("source")
             .and_then(toml::Value::as_str)
             .filter(|source| !source.is_empty())
-            .map(PathBuf::from),
+            .map(resolve_local_marketplace_path),
         _ => Some(default_install_root.join(marketplace_name)),
     }
 }

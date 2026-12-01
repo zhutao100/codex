@@ -10,6 +10,7 @@ use toml_edit::Value as TomlValue;
 use toml_edit::value;
 
 use crate::CONFIG_TOML_FILE;
+use crate::types::resolve_local_marketplace_path;
 
 pub struct MarketplaceConfigUpdate<'a> {
     pub source_type: &'a str,
@@ -107,7 +108,10 @@ fn upsert_marketplace(
             .get("source")
             .and_then(TomlItem::as_str)
             .is_some_and(|source| match update.source_type {
-                "local" => paths_match_after_normalization(source, update.source),
+                "local" => paths_match_after_normalization(
+                    resolve_local_marketplace_path(source),
+                    update.source,
+                ),
                 _ => source == update.source,
             })
         && let Some(auto_update) = existing.get("auto_update")
