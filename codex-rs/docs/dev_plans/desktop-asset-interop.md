@@ -1,6 +1,6 @@
 # Desktop Asset Interoperability
 
-Status: shared-home marketplace timestamps, read-only desktop version discovery and [Computer Use through a signed session](../features/desktop-assets/computer-use.md) are implemented. The following are independent **unfinished** items, not prerequisites for native Computer Use. Evidence: [first-launch inventory](../features/desktop-assets/first-launch.md) and [runtime results](../features/desktop-assets/README.md#compatibility-by-payload). Reference points are Git object `4a594df0b1` and release tag `rust-v0.142.5`; source paths below are relative to `codex-rs/`.
+Status: shared-home marketplace timestamps, read-only desktop version discovery and [Computer Use through a signed session](../features/desktop-assets/computer-use.md) are implemented. A direct custom CLI call to the stock native service was rejected. Neither unfinished item below changes the native caller. Evidence: [first-launch inventory](../features/desktop-assets/first-launch.md) and [runtime results](../features/desktop-assets/README.md#compatibility-by-payload). Reference points are Git object `4a594df0b1` and release tag `rust-v0.142.5`; source paths below are relative to `codex-rs/`.
 
 ## Carry Actual Turn Metadata to Browser MCP Servers
 

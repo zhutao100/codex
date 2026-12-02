@@ -1,6 +1,6 @@
 # Run Desktop Computer Use From a Custom CLI Session
 
-**The custom CLI can use the official plugin through a task owned by the app’s signed CLI. It cannot call the protected native service directly.** For first-time app approval, use the signed interactive terminal instead. Neither route launches Electron. This contract was tested with desktop build `4753`, bundled CLI `0.142.5`, and `computer-use` `1.0.857` (`legacy-mcp`).
+**The direct custom CLI call did not return application state.** On desktop build `4753` with `computer-use` `1.0.857`, the custom process discovered ten MCP tools, but its explicit `get_app_state` request returned `-10000: Sender process is not authenticated`. The TextEdit result documented below came from a task owned by the app's signed CLI `0.142.5`, not a direct call by the custom CLI. The [shipped catalog](shipped-catalog.md) and first-launch `legacy-mcp` package contain the same native files; exporting or reinstalling them does not change this result.
 
 ## Set Up Once
 

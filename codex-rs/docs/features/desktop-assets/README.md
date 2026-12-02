@@ -5,7 +5,7 @@
 |Question|Evidence|
 |---|---|
 |What does first launch create, change or remove?|[First-launch inventory](first-launch.md), including the two measured profiles and ownership of each file group.|
-|How do I use the assets without launching the app?|[Import recipe below](#selective-import) and the [installer](../../../scripts/apply-desktop-assets.py).|
+|How do I export or install assets without launching the app?|[Export the exact shipped catalog](shipped-catalog.md) with the [packer](../../../scripts/pack-desktop-marketplace.py), or [selectively import first-launch assets](#selective-import) with the [installer](../../../scripts/apply-desktop-assets.py).|
 |Which interoperability gaps are still open?|[Browser and connector backport plan](../../dev_plans/desktop-asset-interop.md).|
 
 ## Which Process Does What?
@@ -40,7 +40,11 @@ The original probes used `0.98.21-dev.1.1d72390b`; the timestamp failure also re
 
 ## Selective Import
 
-The companion kit contains `assets.zip`, `apply-desktop-assets.py`, optional runtimes, path-level first-launch inventories, per-entry catalog results and a standalone recipe. It includes the five observed bundled variants plus the original Sites entry, all five primary plugin packages, the six remote packages as references, five skills-only selections from the downloaded public catalog and the three additional system skills. Marketplace aliases are local to the kit; manifests inside plugins and signed binaries are not rewritten.
+The first-launch kit contains `assets.zip`, `apply-desktop-assets.py`, optional runtimes, path-level first-launch inventories, per-entry catalog results and a standalone recipe. It includes the five observed bundled variants plus the original Sites entry, all five primary plugin packages, the six remote packages as references, five skills-only selections from the downloaded public catalog and the three additional system skills. Its marketplace aliases are local to the kit; the exporter preserves the selected package bytes.
+
+The [source-only kit](shipped-catalog.md) preserves the original `openai-bundled` marketplace. Comparing all regular files inside its six plugin trees with the corresponding first-launch kit trees found exactly five content differences and no added or missing files: Browser and Chrome each gained `bundledContentVariant: unified` in their manifests and got a different `SKILL.md`; Computer Use gained `bundledContentVariant: legacy-mcp` in its manifest only. No native executable changed between these two exports. The source-only kit cannot recreate assets downloaded at first launch.
+
+For build `4753`, extraction reproduced all 1,445 entries beneath the shipped catalog root, including the bytes and modes of 1,140 regular files. In a fresh profile on macOS 26.7.2, custom CLI `0.98.21-dev.1.1d72390b` installed LaTeX from this export and its executable returned `Tectonic 0.16.9`. It also installed Computer Use `1.0.857`; the cached app passed deep signature verification. Registering a different directory with the same marketplace name failed without changing the config bytes. This install test did not invoke the native service.
 
 From the kit directory, these commands **preview** and then **apply** an explicit selection:
 
