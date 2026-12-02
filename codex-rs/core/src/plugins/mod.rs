@@ -9,10 +9,13 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
 use schemars::JsonSchema;
+use semver::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -42,6 +45,9 @@ fn enabled_by_default() -> bool {
 pub struct MarketplaceConfig {
     pub source_type: MarketplaceSourceType,
     pub source: PathBuf,
+    /// Last time the desktop client added or refreshed this marketplace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_updated: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -81,22 +87,73 @@ impl PluginId {
         })
     }
 
-    fn root(&self, home: &Path) -> PathBuf {
+    fn base_root(&self, home: &Path) -> PathBuf {
         home.join("plugins/cache")
             .join(&self.marketplace)
             .join(&self.name)
-            .join("local")
+    }
+
+    fn checked_base_root(&self, home: &Path) -> Result<PathBuf> {
+        let base = self.base_root(home);
+        ensure!(
+            !base.is_symlink() && !base.parent().is_some_and(Path::is_symlink),
+            "plugin cache path is a symlink"
+        );
+        Ok(base)
+    }
+
+    fn active_root(&self, home: &Path) -> Result<PathBuf> {
+        let base = self.checked_base_root(home)?;
+        let local = base.join("local");
+        let root = match fs::symlink_metadata(&local) {
+            Ok(meta) => {
+                ensure!(
+                    meta.is_dir(),
+                    "local plugin installation is not a directory"
+                );
+                local
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                latest_versioned_root(&base)?.context("plugin is not installed")?
+            }
+            Err(err) => return Err(err.into()),
+        };
+        Ok(dunce::canonicalize(root)?)
     }
 }
 
-fn load_manifest(home: &Path, id: &PluginId) -> Result<(PathBuf, Manifest)> {
-    let root = dunce::canonicalize(id.root(home)).context("plugin is not installed")?;
-    let manifest = Manifest::load(&root)?;
+/// The desktop owns release directories. Ignore staging, receipts and symlinks.
+fn latest_versioned_root(base: &Path) -> Result<Option<PathBuf>> {
+    let entries = match fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let mut latest = None;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && let Some(version) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| Version::parse(s).ok())
+            && latest
+                .as_ref()
+                .is_none_or(|(current, _)| version > *current)
+        {
+            latest = Some((version, entry.path()));
+        }
+    }
+    Ok(latest.map(|(_, path)| path))
+}
+
+fn load_manifest(root: &Path, id: &PluginId) -> Result<Manifest> {
+    let manifest = Manifest::load(root)?;
     ensure!(
         manifest.name == id.name,
         "installed plugin name does not match its identifier"
     );
-    Ok((root, manifest))
+    Ok(manifest)
 }
 
 pub fn list_plugins(home: &Path, plugins: &BTreeMap<String, PluginConfig>) -> Vec<PluginSummary> {
@@ -115,17 +172,18 @@ pub fn list_plugins(home: &Path, plugins: &BTreeMap<String, PluginConfig>) -> Ve
             };
             let result = PluginId::parse(key).and_then(|id| {
                 summary.name = id.name.clone();
-                summary.installed_path = id.root(home);
-                load_manifest(home, &id)
+                summary.installed_path = id.base_root(home).join("local");
+                summary.installed_path = id.active_root(home)?;
+                load_manifest(&summary.installed_path, &id)
             });
             match result {
-                Ok((root, manifest)) => {
+                Ok(manifest) => {
+                    let root = &summary.installed_path;
                     summary.error = manifest
-                        .skill_roots(&root)
-                        .and_then(|_| manifest.mcp_servers(&root))
+                        .skill_roots(root)
+                        .and_then(|_| manifest.mcp_servers(root))
                         .err()
                         .map(|err| format!("{err:#}"));
-                    summary.installed_path = root;
                     summary.display_name = manifest.display_name();
                     summary.version = manifest.version;
                     summary.description = manifest.description;
@@ -165,7 +223,8 @@ pub(crate) fn append_skills(outcome: &mut SkillLoadOutcome, home: &Path, stack: 
         }
         let result = (|| -> Result<SkillLoadOutcome> {
             let id = PluginId::parse(&key)?;
-            let (root, manifest) = load_manifest(home, &id)?;
+            let root = id.active_root(home)?;
+            let manifest = load_manifest(&root, &id)?;
             let mut loaded =
                 load_skills_from_roots(manifest.skill_roots(&root)?.into_iter().map(|path| {
                     SkillRoot {
@@ -205,9 +264,10 @@ pub(crate) fn merge_mcp_servers(
         if !config.enabled {
             continue;
         }
-        let result = PluginId::parse(key)
-            .and_then(|id| load_manifest(home, &id))
-            .and_then(|(root, manifest)| manifest.mcp_servers(&root));
+        let result = PluginId::parse(key).and_then(|id| {
+            let root = id.active_root(home)?;
+            load_manifest(&root, &id)?.mcp_servers(&root)
+        });
         match result {
             Ok(plugin_servers) => {
                 for (name, server) in plugin_servers {

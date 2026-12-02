@@ -255,6 +255,96 @@ fn reinstall_replaces_bundle_and_invalid_source_leaves_installation_unchanged() 
     Ok(())
 }
 
+#[tokio::test]
+async fn desktop_installation_shares_activation_but_not_cache_ownership() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let config_path = fixture.home.path().join("config.toml");
+    let source = toml::Value::String(
+        dunce::canonicalize(fixture.source.path())?
+            .display()
+            .to_string(),
+    );
+    fs::write(
+        &config_path,
+        format!(
+            "[marketplaces.local-test]\nsource_type = 'local'\nsource = {source}\nlast_updated = '2026-06-23T15:00:00Z' # desktop refresh\n"
+        ),
+    )?;
+    fs::write(
+        fixture.source.path().join(".mcp.json"),
+        r#"{"native":{"command":"./bin/fetch","cwd":"."}}"#,
+    )?;
+    let installed = fixture.install()?;
+    let local = &installed.installed_path;
+    let base = local.parent().unwrap();
+    let release = base.join("1.0.10");
+    fs::rename(local, &release)?;
+    for other in ["1.0.9", "1.0.10-beta.1", ".tmpXYZ"] {
+        fs::create_dir(base.join(other))?;
+    }
+    fs::write(base.join("999.0.0"), "receipt, not a bundle")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fixture.source.path(), base.join("999.1.0"))?;
+    let key = "sample@local-test";
+    assert_eq!(
+        fixture.store.list()?,
+        vec![PluginSummary {
+            installed_path: release.clone(),
+            ..installed.clone()
+        }]
+    );
+    let config = fixture.config().await?;
+    let expected_server: McpServerConfig = serde_json::from_value(json!({
+        "command": "./bin/fetch", "cwd": release,
+    }))?;
+    assert_eq!(
+        config.mcp_servers.get().get("native"),
+        Some(&expected_server)
+    );
+    let manager = SkillsManager::new(fixture.home.path().into());
+    let skill_path = |config| {
+        manager
+            .skills_for_config(config)
+            .skills
+            .into_iter()
+            .find(|s| s.name == "sample:fetch")
+            .map(|s| s.path)
+    };
+    assert_eq!(
+        skill_path(&config),
+        Some(release.join("skills/fetch/SKILL.md"))
+    );
+    fixture.store.set_enabled(key, false)?;
+    let disabled = fixture.config().await?;
+    assert_eq!(skill_path(&disabled), None);
+    assert!(!disabled.mcp_servers.get().contains_key("native"));
+    fixture.store.set_enabled(key, true)?;
+    let before = fs::read_to_string(&config_path)?;
+    assert!(before.contains("last_updated = '2026-06-23T15:00:00Z' # desktop refresh"));
+    assert!(
+        fixture
+            .store
+            .remove(key)
+            .unwrap_err()
+            .to_string()
+            .contains("desktop-managed")
+    );
+    assert_eq!(fs::read_to_string(&config_path)?, before);
+    fs::write(fixture.source.path().join("bin/fetch"), "local overlay")?;
+    assert_eq!(fixture.store.install(key)?, installed);
+    assert_eq!(fixture.store.list()?, vec![installed.clone()]);
+    assert!(fixture.store.remove(key).is_err());
+    assert_eq!(
+        fs::read_to_string(local.join("bin/fetch"))?,
+        "local overlay"
+    );
+    assert_eq!(
+        fs::read_to_string(release.join("bin/fetch"))?,
+        "#!/bin/sh\nprintf plugin-result\n"
+    );
+    Ok(())
+}
+
 #[test]
 fn rejects_invalid_ids_sources_and_unsupported_capabilities() -> Result<()> {
     let fixture = Fixture::new()?;

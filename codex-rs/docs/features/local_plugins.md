@@ -12,6 +12,8 @@ Local marketplaces provide packaged skills and stdio/HTTP MCP servers. The CLI i
 
 Unsupported declared capabilities and source/transport types fail explicitly. Presentation metadata does not grant execution privileges. MCP authentication and requirements remain owned by the existing MCP runtime.
 
+For macOS app bundles, see the [desktop compatibility matrix](desktop-assets/README.md#compatibility-by-payload) and the [signed Computer Use session](desktop-assets/computer-use.md). A staged marketplace entry is not an installation.
+
 ## Lifecycle
 
 Build/package executable assets before installing. For a local catalog named `local-tools` containing a plugin named `example`:
@@ -34,7 +36,11 @@ codex plugin marketplace remove local-tools
 
 ## State and configuration decisions
 
-[Plugin storage](../../core/src/plugins/store.rs) keeps a single local installation under `$CODEX_HOME/plugins/cache/MARKETPLACE/PLUGIN/local`. Manifest versions are display metadata. Registration stores a canonical local catalog directory; copying excludes `.git` and root build caches `.build`/`target` while preserving executable permissions and valid internal symlinks. Escaping/absolute symlinks and special files are rejected.
+[Plugin storage](../../core/src/plugins/store.rs) writes only `$CODEX_HOME/plugins/cache/MARKETPLACE/PLUGIN/local`. For a configured ID, listing, skills and MCP prefer `local`; otherwise they read the highest semantic-version directory, including prereleases. Selection uses directory names, not manifest version fields. Receipts, staging names and symlinked release roots are not installations. Invalid manifests are reported at the selected path instead of silently loading an older one.
+
+`enable` and `disable` edit shared activation, including for desktop versions. `remove` refuses to clear that key or remove files if a desktop release is present, even when there is a local override. Use a separate marketplace ID for independently managed copies. Marketplace `last_updated` is accepted and preserved; the custom CLI does not synthesize it or refresh the desktop catalog.
+
+Registration stores a canonical local catalog directory; copying excludes `.git` and root build caches `.build`/`target` while preserving executable permissions and valid internal symlinks. Escaping/absolute package symlinks and special files are rejected.
 
 CLI mutations use the atomic TOML writer, preserve unrelated settings/comments and serialize package operations with a lock. A staged bundle is validated before publication; publication/config failures restore the previous copy. Runtime loading uses effective trusted configuration. An invalid installation produces a diagnostic without hiding unrelated skills.
 

@@ -16,6 +16,7 @@ use super::MarketplaceConfig;
 use super::MarketplaceSourceType;
 use super::PluginId;
 use super::PluginSummary;
+use super::latest_versioned_root;
 use super::list_plugins;
 use super::load_manifest;
 use super::manifest::Manifest;
@@ -218,7 +219,7 @@ impl PluginStore {
         // Validate declarations before copying or changing the active installation.
         manifest.skill_roots(&source)?;
         manifest.mcp_servers(&source)?;
-        let target = id.root(&self.home);
+        let target = id.checked_base_root(&self.home)?.join("local");
         fs::create_dir_all(target.parent().context("missing plugin parent")?)?;
         let parent = dunce::canonicalize(target.parent().context("missing plugin parent")?)?;
         ensure!(
@@ -265,7 +266,8 @@ impl PluginStore {
             "plugin `{key}` is not configured"
         );
         if enabled {
-            let (root, manifest) = load_manifest(&self.home, &id)?;
+            let root = id.active_root(&self.home)?;
+            let manifest = load_manifest(&root, &id)?;
             manifest.skill_roots(&root)?;
             manifest.mcp_servers(&root)?;
         }
@@ -279,9 +281,14 @@ impl PluginStore {
             self.config()?.plugins.contains_key(key),
             "plugin `{key}` is not configured"
         );
+        let base = id.checked_base_root(&self.home)?;
+        ensure!(
+            latest_versioned_root(&base)?.is_none(),
+            "plugin `{key}` has a desktop-managed version; remove it in the desktop app first, or use `codex plugin disable {key}` to disable it in both clients"
+        );
         // Deactivate first, so a failed cache cleanup never leaves a configured missing bundle.
         self.edit([clear_path(&["plugins", key])])?;
-        match fs::remove_dir_all(id.root(&self.home)) {
+        match fs::remove_dir_all(base.join("local")) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err).context("plugin deactivated, but cache cleanup failed"),
@@ -383,6 +390,7 @@ source = "~/catalog"
                     MarketplaceConfig {
                         source_type: MarketplaceSourceType::Local,
                         source: home.join("catalog"),
+                        last_updated: None,
                     },
                 )]),
             )

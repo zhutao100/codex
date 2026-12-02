@@ -403,6 +403,10 @@
     "MarketplaceConfig": {
       "additionalProperties": false,
       "properties": {
+        "last_updated": {
+          "description": "Last time the desktop client added or refreshed this marketplace.",
+          "type": "string"
+        },
         "source": {
           "type": "string"
         },

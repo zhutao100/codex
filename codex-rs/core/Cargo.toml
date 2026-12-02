@@ -72,6 +72,7 @@ rmcp = { workspace = true, default-features = false, features = [
     "server",
 ] }
 schemars = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
