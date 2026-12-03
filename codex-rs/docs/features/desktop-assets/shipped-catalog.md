@@ -10,6 +10,8 @@ From `codex-rs/` on macOS with Python 3.11+:
 python3 scripts/pack-desktop-marketplace.py
 ```
 
+For the merged ChatGPT desktop bundle, use `python3 scripts/pack-desktop-marketplace.py --app /Applications/ChatGPT.app`. Build `30866` has twelve source entries; Deep Research did not appear in the measured staged catalog. The separate first-launch kit contains the staged selection and native helper. The examples below register a source catalog; they do not provision NodeREPL or the native service.
+
 The packer checks the app's signature, identifier and signing team before reading its catalog. It writes a new `desktop-shipped-<build>` directory under `~/Downloads/Codex/`. Use `--app` or `--output-dir` to change the paths. It does not start the app, inspect a CLI profile or replace an existing export.
 
 ## Install a Selected Plugin

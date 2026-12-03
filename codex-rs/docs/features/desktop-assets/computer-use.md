@@ -1,5 +1,7 @@
 # Run Desktop Computer Use From a Custom CLI Session
 
+For ChatGPT.app's NodeREPL-based plugin, see [build 30866](chatgpt-30866.md#direct-qualification). The handoff below is for Codex.app build 4753 only.
+
 **The direct custom CLI call did not return application state.** On desktop build `4753` with `computer-use` `1.0.857`, the custom process discovered ten MCP tools, but its explicit `get_app_state` request returned `-10000: Sender process is not authenticated`. The TextEdit result documented below came from a task owned by the app's signed CLI `0.142.5`, not a direct call by the custom CLI. The [shipped catalog](shipped-catalog.md) and first-launch `legacy-mcp` package contain the same native files; exporting or reinstalling them does not change this result.
 
 ## Set Up Once

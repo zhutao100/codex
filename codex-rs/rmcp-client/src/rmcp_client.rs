@@ -11,6 +11,7 @@ use anyhow::anyhow;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use reqwest::header::HeaderMap;
+use rmcp::model::CallToolRequest;
 use rmcp::model::CallToolRequestParam;
 use rmcp::model::CallToolResult;
 use rmcp::model::ClientNotification;
@@ -25,6 +26,7 @@ use rmcp::model::InitializeResult;
 use rmcp::model::ListResourceTemplatesResult;
 use rmcp::model::ListResourcesResult;
 use rmcp::model::ListToolsResult;
+use rmcp::model::Meta;
 use rmcp::model::PaginatedRequestParam;
 use rmcp::model::ReadResourceRequestParam;
 use rmcp::model::ReadResourceResult;
@@ -383,6 +385,7 @@ impl RmcpClient {
         name: String,
         arguments: Option<serde_json::Value>,
         timeout: Option<Duration>,
+        meta: Option<Meta>,
     ) -> Result<CallToolResult> {
         self.refresh_oauth_if_needed().await;
         let service = self.service().await?;
@@ -395,12 +398,19 @@ impl RmcpClient {
             }
             None => None,
         };
-        let rmcp_params = CallToolRequestParam {
+        let mut request = CallToolRequest::new(CallToolRequestParam {
             name: name.into(),
             arguments,
+        });
+        if let Some(meta) = meta {
+            request.extensions.insert(meta);
+        }
+        let fut = service.send_request(ClientRequest::CallToolRequest(request));
+        let ServerResult::CallToolResult(result) =
+            run_with_timeout(fut, timeout, "tools/call").await?
+        else {
+            return Err(rmcp::ServiceError::UnexpectedResponse.into());
         };
-        let fut = service.call_tool(rmcp_params);
-        let result = run_with_timeout(fut, timeout, "tools/call").await?;
         self.persist_oauth_tokens().await;
         Ok(result)
     }

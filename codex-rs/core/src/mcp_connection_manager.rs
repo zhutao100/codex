@@ -727,6 +727,7 @@ impl McpConnectionManager {
         server: &str,
         tool: &str,
         arguments: Option<serde_json::Value>,
+        meta: Option<rmcp::model::Meta>,
     ) -> Result<CallToolResult> {
         let client = self.client_by_name(server).await?;
         if !client.tool_filter.allows(tool) {
@@ -750,7 +751,7 @@ impl McpConnectionManager {
 
         let call = client
             .client
-            .call_tool(tool.to_string(), arguments, client.tool_timeout);
+            .call_tool(tool.to_string(), arguments, client.tool_timeout, meta);
         let result = if server == CODEX_APPS_MCP_SERVER_NAME {
             let lease = &self.clients[server].retired;
             if lease.is_cancelled() {

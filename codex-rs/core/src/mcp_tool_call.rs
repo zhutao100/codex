@@ -24,6 +24,7 @@ use codex_protocol::request_user_input::RequestUserInputArgs;
 use codex_protocol::request_user_input::RequestUserInputQuestion;
 use codex_protocol::request_user_input::RequestUserInputQuestionOption;
 use codex_protocol::request_user_input::RequestUserInputResponse;
+use rmcp::model::Meta;
 use rmcp::model::ToolAnnotations;
 use serde::Serialize;
 use std::sync::Arc;
@@ -119,9 +120,21 @@ pub(crate) async fn handle_mcp_tool_call(
     notify_mcp_tool_call_event(sess.as_ref(), turn_context, tool_call_begin_event).await;
 
     let start = Instant::now();
-    // Perform the tool call.
+    // The desktop REPL correlates service requests with the issuing turn.
+    // Other MCP servers do not need a stable identifier for the conversation.
+    let meta = (server == "node_repl").then(|| {
+        let mut meta = Meta::new();
+        meta.insert(
+            crate::X_CODEX_TURN_METADATA_HEADER.into(),
+            serde_json::json!({
+                "session_id": sess.conversation_id,
+                "turn_id": turn_context.sub_id,
+            }),
+        );
+        meta
+    });
     let result: Result<CallToolResult, String> = manager
-        .call_tool(&server, &tool_name, arguments_value)
+        .call_tool(&server, &tool_name, arguments_value, meta)
         .await
         .map_err(|e| format!("tool call error: {e:?}"));
     if let Err(e) = &result {

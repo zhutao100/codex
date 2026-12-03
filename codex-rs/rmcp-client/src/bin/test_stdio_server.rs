@@ -292,7 +292,7 @@ impl ServerHandler for TestToolServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParam,
-        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         match request.name.as_ref() {
             "echo" => {
@@ -310,10 +310,13 @@ impl ServerHandler for TestToolServer {
                 };
 
                 let env_snapshot: HashMap<String, String> = std::env::vars().collect();
-                let structured_content = json!({
+                let mut structured_content = json!({
                     "echo": format!("ECHOING: {}", args.message),
                     "env": env_snapshot.get("MCP_TEST_VALUE"),
                 });
+                if let Some(meta) = context.meta.get("x-codex-turn-metadata") {
+                    structured_content["turn_metadata"] = meta.clone();
+                }
 
                 Ok(CallToolResult {
                     content: Vec::new(),
