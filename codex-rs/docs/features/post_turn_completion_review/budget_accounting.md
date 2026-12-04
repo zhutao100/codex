@@ -18,10 +18,16 @@ Deduplicate identical initial/latest answers. Omit the optional initial referenc
 - Positive completed usage covers submitted input and subsequent model output, including a successful response with no output items.
 - Missing/zero usage, failed streams and cancellation retain the previous positive baseline and boundary. Initial zero usage can produce a UI event but covers no history.
 - Estimate every item after the boundary, including output retained from failed or usage-less responses. Do not advance coverage merely because a model item exists.
-- For ordinary capacity, reserve older encrypted reasoning before the boundary when the baseline excludes it. Tail reasoning is already charged with tail items. When estimating whether an advisory or candidate fits the two compaction helpers, use the [measured helper prefix](../session-work-notes.md#fit-and-prefix-reuse) rather than treating the capacity reserve as new content.
+- For ordinary capacity, reserve older encrypted reasoning unless the service reported inclusion or the [sampled prefix policy](#headerless-chatgpt-receipts) applies. Tail reasoning is already charged with tail items. Fit helpers from the [measured work prefix](../session-work-notes.md#fit-and-prefix-reuse), not from the ordinary capacity reserve.
 - Commit transport reasoning-inclusion semantics only with completed positive usage. A new task, incomplete stream or absent usage cannot change what the preceding baseline included.
 
 For a positive work baseline from the same [model and route](../session-work-notes.md#fit-and-prefix-reuse), apply the signed differences in base instructions, tools, response format, surviving input and review frames. At ordinary turn entry and after each tool round, price the destination's projected items (including image modality and paired shell-result formatting), advertised tools and response format. Without attributable work, base or tool cost, use that local projection instead of the old total. Already-dispatched frames count toward capacity; the authenticated review check still owns admission of new frames. Helper bills are never ordinary measurements.
+
+### Headerless ChatGPT receipts
+
+On the built-in OpenAI provider's native ChatGPT endpoint, price covered reasoning from the positive work receipt when the model catalog selects `use_responses_lite`. Re-estimating the retained ciphertext can cross the trigger even when the next request adds only a small tool result. This is a proactive budgeting decision: it does not assert that the response supplied `x-reasoning-included`, enable the Lite transport, discard reasoning, or change the bill. An actual context refusal still forces recovery.
+
+Freeze the policy with the work receipt. For an older catalog cache or a receipt predating the policy, only an exact bundled model on that same endpoint supplies the missing selection. An explicit `false` wins. An unknown model, proxy, API-key endpoint or different provider does not inherit it. Continue to charge uncovered output, tools, schema and request-only frames. An endpoint change cannot reuse the old measurement.
 
 ## Persistence and history edits
 

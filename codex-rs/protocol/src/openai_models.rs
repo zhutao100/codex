@@ -236,6 +236,9 @@ pub struct ModelInfo {
     pub apply_patch_tool_type: Option<ApplyPatchToolType>,
     pub truncation_policy: TruncationPolicyConfig,
     pub supports_parallel_tool_calls: bool,
+    /// The catalog's Responses Lite selection. Older catalog caches omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_responses_lite: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<i64>,
     /// Maximum context window allowed for config overrides.
@@ -502,6 +505,7 @@ mod tests {
             max_context_window: None,
             auto_compact_token_limit: None,
             effective_context_window_percent: 95,
+            use_responses_lite: None,
             experimental_supported_tools: vec![],
             input_modalities: default_input_modalities(),
         }

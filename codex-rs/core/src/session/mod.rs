@@ -2304,8 +2304,8 @@ impl Session {
                     Some(turn_context.model_info.slug.clone()),
                 );
                 state.history.mark_measured_projection(
-                    &turn_context.model_provider_id,
-                    usage.endpoint,
+                    turn_context.usage_source(usage.endpoint),
+                    turn_context.model_info.use_responses_lite,
                     crate::context_manager::HelperProjection {
                         images: turn_context.supports_image_inputs(),
                         structured_outputs: prompt.tools.structured_outputs,

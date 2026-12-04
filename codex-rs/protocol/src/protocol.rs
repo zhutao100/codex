@@ -2091,6 +2091,11 @@ pub struct HelperUsageContext {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema, TS)]
 pub struct MeasuredInputSurface {
     pub provider: String,
+    /// Whether ordinary admission should price the sampled reasoning prefix from this receipt.
+    /// This is a client budget policy, not the server's reasoning-included header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub measured_reasoning_prefix: Option<bool>,
     /// Estimated cost of the sampled `text.format`, not the formatted tool outputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]

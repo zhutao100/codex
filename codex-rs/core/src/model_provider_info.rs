@@ -52,6 +52,7 @@ const MAX_STREAM_MAX_RETRIES: u64 = 100;
 const MAX_REQUEST_MAX_RETRIES: u64 = 100;
 
 const OPENAI_PROVIDER_NAME: &str = "OpenAI";
+const CHATGPT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 const CHAT_WIRE_API_REMOVED_ERROR: &str = "`wire_api = \"chat\"` is no longer supported.\nHow to fix: set `wire_api = \"responses\"` in your provider config.\nMore info: https://github.com/openai/codex/discussions/7782";
 pub(crate) const LEGACY_OLLAMA_CHAT_PROVIDER_ID: &str = "ollama-chat";
 pub(crate) const OLLAMA_CHAT_PROVIDER_REMOVED_ERROR: &str = "`ollama-chat` is no longer supported.\nHow to fix: replace `ollama-chat` with `ollama` in `model_provider`, `oss_provider`, or `--local-provider`.\nMore info: https://github.com/openai/codex/discussions/7782";
@@ -138,6 +139,16 @@ pub struct ModelProviderInfo {
     pub supports_websockets: bool,
 }
 
+fn endpoint_digest(url: &str) -> String {
+    format!("{:x}", Sha256::digest(url.trim_end_matches('/').as_bytes()))
+}
+
+pub(crate) fn is_chatgpt_codex_endpoint(endpoint: Option<&str>) -> bool {
+    static FINGERPRINT: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| endpoint_digest(CHATGPT_CODEX_BASE_URL));
+    endpoint == Some(FINGERPRINT.as_str())
+}
+
 impl ModelProviderInfo {
     fn build_header_map(&self) -> crate::error::Result<HeaderMap> {
         let mut headers = HeaderMap::new();
@@ -168,7 +179,7 @@ impl ModelProviderInfo {
         self.base_url
             .as_deref()
             .unwrap_or(if matches!(auth_mode, Some(AuthMode::Chatgpt)) {
-                "https://chatgpt.com/backend-api/codex"
+                CHATGPT_CODEX_BASE_URL
             } else {
                 "https://api.openai.com/v1"
             })
@@ -197,10 +208,7 @@ impl ModelProviderInfo {
         {
             return None;
         }
-        Some(format!(
-            "{:x}",
-            Sha256::digest(url.as_str().trim_end_matches('/').as_bytes())
-        ))
+        Some(endpoint_digest(url.as_str()))
     }
 
     /// Predict the same route as `resolve_request_auth` without reading credentials.

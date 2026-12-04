@@ -17,6 +17,13 @@ pub(super) fn bundled_models() -> &'static [ModelInfo] {
     &BUNDLED.models
 }
 
+pub(crate) fn bundled_responses_lite(slug: &str) -> Option<bool> {
+    bundled_models()
+        .iter()
+        .find(|model| model.slug == slug)?
+        .use_responses_lite
+}
+
 static PRESETS: Lazy<Vec<ModelPreset>> = Lazy::new(|| {
     let mut models = bundled_models().to_vec();
     models.sort_by_key(|model| model.priority);

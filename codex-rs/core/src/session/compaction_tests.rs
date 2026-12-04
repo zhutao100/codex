@@ -500,6 +500,79 @@ async fn compaction_usage_counts_preserved_notes_once_after_installation_and_res
 }
 
 #[tokio::test]
+async fn legacy_chatgpt_receipt_restores_ordinary_pressure_without_rewriting_usage() {
+    let (session, context) = make_session_and_context().await;
+    let endpoint = context
+        .provider
+        .fingerprint_for_base_url("https://chatgpt.com/backend-api/codex")
+        .unwrap();
+    let usage = TokenUsage {
+        input_tokens: 248_755,
+        output_tokens: 3_196,
+        total_tokens: 251_951,
+        ..Default::default()
+    };
+    let info = TokenUsageInfo::new_or_append(&None, &Some(usage.clone()), Some(364_560)).unwrap();
+    let receipt = serde_json::from_value(serde_json::json!({
+        "type": "token_usage_context", "payload": {
+            "info": info, "source_model": "gpt-6.1-sol", "request_context_tokens": 0,
+            "server_reasoning_included": false, "last_usage_item_count": 4,
+            "measured_base_tokens": 0, "measured_tool_tokens": 0,
+            "measured_surface": {
+                "provider": "openai", "endpoint_sha256": endpoint,
+                "images": true, "structured_outputs": false, "response_format_tokens": 0
+            }
+        }
+    }))
+    .unwrap();
+    let result = ResponseItem::FunctionCallOutput {
+        call_id: "read".into(),
+        output: codex_protocol::models::FunctionCallOutputPayload::from_text("result".into()),
+    };
+    let tail = crate::context_manager::estimate_item_token_count(&result);
+    let history = vec![
+        RolloutItem::ResponseItem(user_message("first")),
+        RolloutItem::ResponseItem(ResponseItem::Reasoning {
+            id: "opaque".into(),
+            summary: vec![],
+            content: None,
+            encrypted_content: Some("x".repeat(600_000)),
+        }),
+        RolloutItem::ResponseItem(user_message("second")),
+        RolloutItem::ResponseItem(ResponseItem::FunctionCall {
+            id: None,
+            call_id: "read".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+            status: None,
+            encrypted_content: None,
+        }),
+        receipt,
+        RolloutItem::ResponseItem(result),
+        RolloutItem::EventMsg(EventMsg::TokenCount(TokenCountEvent {
+            info: Some(info),
+            rate_limits: None,
+        })),
+    ];
+    session
+        .record_initial_history(InitialHistory::Resumed(ResumedHistory {
+            conversation_id: ThreadId::default(),
+            rollout_path: PathBuf::from("headerless.jsonl"),
+            history,
+        }))
+        .await;
+    let state = session.state.lock().await;
+    assert_eq!(
+        (
+            state.server_reasoning_included(),
+            state.history.work_usage(),
+            state.history.projected_source_work(false)
+        ),
+        (false, Some(&usage), Some(usage.total_tokens + tail))
+    );
+}
+
+#[tokio::test]
 async fn continued_work_measurement_is_not_owned_by_the_previous_user_turn() {
     for owner in [None, Some("model-b")] {
         let (session, context) = make_session_and_context().await;
@@ -534,6 +607,7 @@ async fn continued_work_measurement_is_not_owned_by_the_previous_user_turn() {
                 measured_tool_tokens: None,
                 measured_surface: owner.map(|_| codex_protocol::protocol::MeasuredInputSurface {
                     provider: context.model_provider_id.clone(),
+                    measured_reasoning_prefix: None,
                     response_format_tokens: None,
                     endpoint_sha256: context.current_endpoint(),
                     images: true,

@@ -15,7 +15,7 @@ Capture budgets two completed responses, not two assistant messages. Commentary 
 
 ## Fit and prefix reuse
 
-Separate the decision to compact from the decision to shorten a helper request. For an attributable work receipt, start from the reported total, add uncovered items once and subtract the previous request's frame credit. Preserve encrypted reasoning without reserving it twice. A newer, unmeasured real user boundary retains the capacity reserve.
+Separate the decision to compact from the decision to shorten a helper request. For an attributable work receipt, start from the reported total, add uncovered items once and subtract the previous request's frame credit. A newer, unmeasured real user boundary retains the historical reasoning reserve only on receipts that still require it; see [headerless ChatGPT receipts](post_turn_completion_review/budget_accounting.md#headerless-chatgpt-receipts).
 
 The model slug, provider key **and effective API endpoint** own a measurement. The completed stream supplies the [endpoint fingerprint](../../core/src/model_provider_info.rs). Secure versus plain transport, host, nondefault port and deployment path matter; a WebSocket upgrade or equivalent trailing slash does not. The checkpoint contains no URL, query, credential or header values. This identifies a client route, not an upstream machine behind a proxy.
 

@@ -92,6 +92,7 @@ async fn remote_models_remote_model_uses_unified_exec() -> Result<()> {
         max_context_window: None,
         auto_compact_token_limit: None,
         effective_context_window_percent: 95,
+        use_responses_lite: None,
         experimental_supported_tools: Vec::new(),
     };
 
@@ -330,6 +331,7 @@ async fn remote_models_apply_remote_base_instructions() -> Result<()> {
         max_context_window: None,
         auto_compact_token_limit: None,
         effective_context_window_percent: 95,
+        use_responses_lite: None,
         experimental_supported_tools: Vec::new(),
     };
     mount_models_once(
@@ -801,6 +803,7 @@ fn test_remote_model_with_policy(
         max_context_window: None,
         auto_compact_token_limit: None,
         effective_context_window_percent: 95,
+        use_responses_lite: None,
         experimental_supported_tools: Vec::new(),
     }
 }

@@ -30,6 +30,16 @@ pub(crate) struct UsageSource<'a> {
     pub(crate) endpoint: Option<&'a str>,
 }
 
+impl UsageSource<'_> {
+    fn uses_measured_reasoning_prefix(self, catalog_lite: Option<bool>) -> bool {
+        self.provider == "openai"
+            && crate::model_provider_info::is_chatgpt_codex_endpoint(self.endpoint)
+            && catalog_lite.or_else(|| {
+                crate::models_manager::model_presets::bundled_responses_lite(self.model)
+            }) == Some(true)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HelperProjection {
     pub(crate) images: bool,
@@ -312,8 +322,8 @@ impl ContextManager {
 
     pub(crate) fn mark_measured_projection(
         &mut self,
-        provider: &str,
-        endpoint: Option<&str>,
+        source: UsageSource<'_>,
+        catalog_lite: Option<bool>,
         projection: HelperProjection,
         response_format_tokens: i64,
     ) {
@@ -323,9 +333,10 @@ impl ContextManager {
         self.measured_item_tokens = Some(plain);
         self.measured_format_delta = Some(self.original_covered_cost.get(projection) - plain);
         self.measured_surface = Some(MeasuredInputSurface {
-            provider: provider.to_owned(),
+            provider: source.provider.to_owned(),
+            measured_reasoning_prefix: Some(source.uses_measured_reasoning_prefix(catalog_lite)),
             response_format_tokens: Some(response_format_tokens),
-            endpoint_sha256: endpoint.map(str::to_owned),
+            endpoint_sha256: source.endpoint.map(str::to_owned),
             images: projection.images,
             structured_outputs: projection.structured_outputs,
         });
@@ -493,7 +504,9 @@ impl ContextManager {
             .saturating_sub(measured)
             .max(-usage.output_tokens.max(0))
             .saturating_add(projection_change);
-        let reserve = if !reasoning_included
+        // Price the covered prefix from its receipt, not its ciphertext. Items after
+        // the receipt (including reasoning without usage) are still charged in `tail`.
+        let reserve = if !self.receipt_prices_reasoning(reasoning_included)
             && (budget == WorkBudget::Ordinary
                 || self.items[self.last_usage_item_count..]
                     .iter()
@@ -880,9 +893,19 @@ impl ContextManager {
             .fold(ProjectionCost::default(), ProjectionCost::add)
     }
 
+    fn receipt_prices_reasoning(&self, server_reasoning_included: bool) -> bool {
+        server_reasoning_included
+            || self.measured_surface.as_ref().is_some_and(|surface| {
+                surface.measured_reasoning_prefix.unwrap_or_else(|| {
+                    self.work_receipt_source(None)
+                        .is_some_and(|source| source.uses_measured_reasoning_prefix(None))
+                })
+            })
+    }
+
     pub(crate) fn get_unreported_token_usage(&self, server_reasoning_included: bool) -> i64 {
         let unreported_tokens = self.uncovered_item_tokens();
-        if server_reasoning_included {
+        if self.receipt_prices_reasoning(server_reasoning_included) {
             unreported_tokens
         } else {
             self.get_non_last_reasoning_items_tokens()

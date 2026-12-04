@@ -309,6 +309,77 @@ fn non_last_reasoning_tokens_ignore_entries_after_last_user() {
     assert_eq!(history.get_non_last_reasoning_items_tokens(), 32);
 }
 
+#[test]
+fn headerless_ordinary_work_prices_the_sampled_reasoning_prefix_on_its_own_route() {
+    let provider = crate::model_provider_info::ModelProviderInfo::create_openai_provider();
+    let endpoint = provider.fingerprint_for_base_url("https://chatgpt.com/backend-api/codex");
+    let source = UsageSource {
+        model: "gpt-6.1-sol",
+        provider: "openai",
+        endpoint: endpoint.as_deref(),
+    };
+    let other = UsageSource {
+        endpoint: Some("another-deployment"),
+        ..source
+    };
+    let projection = HelperProjection::plain(true);
+    let reasoning = reasoning_with_encrypted_content(100_000);
+    let reserve = estimate_item_token_count(&reasoning);
+    let result = custom_tool_call_output("read", "tail");
+    let tail = estimate_item_token_count(&result);
+    let base = BaseInstructions::default();
+    let policy = TruncationPolicy::Tokens(10_000);
+
+    for (model, route, catalog, legacy, extra) in [
+        (source.model, source, Some(true), false, 0),
+        (source.model, source, None, true, 0),
+        (source.model, source, Some(false), false, reserve),
+        (source.model, other, Some(true), false, reserve),
+        ("unknown", source, None, true, reserve),
+    ] {
+        let source = UsageSource { model, ..route };
+        let mut history = create_history_with_items(vec![
+            user_msg("first"),
+            reasoning.clone(),
+            user_msg("second"),
+        ]);
+        let usage = TokenUsage {
+            input_tokens: 357_999 - tail,
+            total_tokens: 357_999 - tail,
+            ..Default::default()
+        };
+        history.update_token_info(&usage, Some(364_560), history.raw_items().len());
+        history.set_measured_context(0, Some(model.to_owned()));
+        history.mark_measured_projection(source, catalog, projection, 0);
+        history.measured_base_tokens = Some(approx_token_count(&base.text) as i64);
+        history.measured_tool_tokens = Some(0);
+        if legacy {
+            history
+                .measured_surface
+                .as_mut()
+                .unwrap()
+                .measured_reasoning_prefix = None;
+        }
+        history.record_items([&result], policy);
+        let price =
+            |h: &ContextManager| h.ordinary_transcript_tokens(source, &base, false, projection);
+        assert_eq!(price(&history), Some(357_999 + extra));
+        assert_eq!(history.projected_source_work(false), price(&history));
+        assert_eq!(history.get_total_token_usage(false), 357_999 + extra);
+        history.record_items([&assistant_msg("a")], policy);
+        assert_eq!(price(&history), Some(358_000 + extra));
+        assert_eq!(history.work_usage(), Some(&usage));
+        let rebound = UsageSource {
+            endpoint: Some("new"),
+            ..source
+        };
+        assert_eq!(
+            history.ordinary_transcript_tokens(rebound, &base, false, projection),
+            None
+        );
+    }
+}
+
 #[test_case::test_case(false; "missing usage")]
 #[test_case::test_case(true; "zero usage")]
 fn usage_without_a_baseline_counts_initial_input(reported_zero: bool) {
@@ -415,7 +486,7 @@ fn helper_fit_uses_measured_work_only_for_a_known_unchanged_user_boundary() {
     for (model, expected) in [(None, None), (Some("source"), Some(work))] {
         let mut captured = history.clone();
         captured.set_measured_context(40, model.map(str::to_owned));
-        captured.mark_measured_projection(source.provider, source.endpoint, projection, 0);
+        captured.mark_measured_projection(source, None, projection, 0);
         let start = captured.raw_items().len();
         captured.record_session_item(&marker, policy, false);
         assert_eq!(
@@ -453,7 +524,7 @@ fn helper_fit_uses_measured_work_only_for_a_known_unchanged_user_boundary() {
         history.helper_tokens_from_usage(source, false, projection),
         None
     );
-    history.mark_measured_projection(source.provider, source.endpoint, projection, 0);
+    history.mark_measured_projection(source, None, projection, 0);
     history.record_items([&user_msg("not yet measured")], policy);
     let conservative = history.work_usage_without_frames(false);
     assert_eq!(

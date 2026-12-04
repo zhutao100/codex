@@ -87,6 +87,7 @@ async fn models_client_hits_models_endpoint() {
             max_context_window: None,
             auto_compact_token_limit: None,
             effective_context_window_percent: 95,
+            use_responses_lite: None,
             experimental_supported_tools: Vec::new(),
             input_modalities: default_input_modalities(),
         }],
