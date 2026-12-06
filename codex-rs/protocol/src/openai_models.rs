@@ -213,6 +213,10 @@ const fn default_effective_context_window_percent() -> i64 {
     95
 }
 
+const fn default_reasoning_summary_support() -> bool {
+    true
+}
+
 /// Model metadata returned by the Codex backend `/models` endpoint.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct ModelInfo {
@@ -230,8 +234,8 @@ pub struct ModelInfo {
     pub base_instructions: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_messages: Option<ModelMessages>,
-    /// Legacy capability; also gates reasoning on providers without OpenAI metadata semantics.
-    #[serde(default)]
+    /// Legacy capability. Modern catalogs omit it and only serialize summary support when false.
+    #[serde(default = "default_reasoning_summary_support")]
     pub supports_reasoning_summaries: bool,
     /// When omitted, use the legacy summary capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -512,8 +516,7 @@ mod tests {
 
     #[test]
     fn model_summary_metadata_decodes_legacy_and_modern_capabilities() {
-        let mut legacy = test_model(None);
-        legacy.supports_reasoning_summaries = true;
+        let legacy = test_model(None);
         let mut json = serde_json::to_value(&legacy).unwrap();
         json.as_object_mut()
             .unwrap()
@@ -521,24 +524,26 @@ mod tests {
 
         let decoded: ModelInfo = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(decoded, legacy);
-        assert!(decoded.reasoning_summary_parameter_supported());
+        assert!(!decoded.reasoning_summary_parameter_supported());
 
         json.as_object_mut()
             .unwrap()
             .remove("supports_reasoning_summaries");
-        json["supports_reasoning_summary_parameter"] = serde_json::json!(true);
         json["default_reasoning_summary"] = serde_json::json!("none");
-        let decoded: ModelInfo = serde_json::from_value(json).unwrap();
+        let decoded: ModelInfo = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(
             decoded,
             ModelInfo {
-                supports_reasoning_summaries: false,
-                supports_reasoning_summary_parameter: Some(true),
+                supports_reasoning_summaries: true,
                 default_reasoning_summary: ReasoningSummary::None,
                 ..legacy
             }
         );
         assert!(decoded.reasoning_summary_parameter_supported());
+
+        json["supports_reasoning_summary_parameter"] = serde_json::json!(false);
+        let decoded: ModelInfo = serde_json::from_value(json).unwrap();
+        assert!(!decoded.reasoning_summary_parameter_supported());
     }
 
     #[test]

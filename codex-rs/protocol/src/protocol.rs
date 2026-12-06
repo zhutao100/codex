@@ -142,7 +142,7 @@ pub enum Op {
         #[serde(skip_serializing_if = "Option::is_none")]
         effort: Option<ReasoningEffortConfig>,
 
-        /// Optional preference for models that support reasoning summaries.
+        /// Summary preference for this turn. Omit to use the selected model's default.
         #[serde(skip_serializing_if = "Option::is_none")]
         summary: Option<ReasoningSummaryConfig>,
         // The JSON schema to use for the final assistant message

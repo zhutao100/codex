@@ -25,7 +25,11 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
 use std::path::Path;
+use wiremock::Mock;
 use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
 
 const ETAG: &str = "\"models-etag-ttl\"";
 const CACHE_FILE: &str = "models_cache.json";
@@ -66,10 +70,11 @@ async fn refresh_resolves_model_reasoning_summary_without_dropping_effort() -> R
         ("refreshed", None, true, json!({"effort":"medium"})),
         (
             "explicit",
-            Some(ReasoningSummary::Auto),
+            Some(ReasoningSummary::Detailed),
             true,
-            json!({"effort":"medium","summary":"auto"}),
+            json!({"effort":"medium","summary":"detailed"}),
         ),
+        ("cleared", None, true, json!({"effort":"medium"})),
         (
             "unsupported",
             Some(ReasoningSummary::Detailed),
@@ -79,18 +84,23 @@ async fn refresh_resolves_model_reasoning_summary_without_dropping_effort() -> R
     ] {
         if matches!(case, "refreshed" | "unsupported") {
             model.default_reasoning_summary = ReasoningSummary::None;
-            model.supports_reasoning_summary_parameter = Some(supported);
-            let discovery = responses::mount_models_once(
-                &server,
-                ModelsResponse {
-                    models: vec![model.clone()],
-                },
-            )
-            .await;
+            model.supports_reasoning_summary_parameter = (!supported).then_some(false);
+            let mut wire = serde_json::to_value(&model)?;
+            // The modern /models serializer doesn't emit the legacy flag, and
+            // omits a true summary-parameter capability.
+            wire.as_object_mut()
+                .unwrap()
+                .remove("supports_reasoning_summaries");
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": [wire]})))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
             test.thread_manager
                 .list_models(&test.config, RefreshStrategy::Online)
                 .await;
-            assert_eq!(discovery.requests().len(), 1);
         }
         let sample = responses::mount_sse_once(
             &server,
