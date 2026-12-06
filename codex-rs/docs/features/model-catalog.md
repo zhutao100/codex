@@ -27,6 +27,8 @@ Use this same normalized version in the `/models` query, persisted `models_cache
 
 The disk TTL is five minutes. A changed response ETag triggers refresh; a matching one reads and validates the cache but rewrites its timestamp only after half the TTL. Renewal does not change the server snapshot or extend a different ETag or client version.
 
+The direct TUI's worker refreshes immediately, then waits 270 seconds after each refresh. Stopping the worker cancels future refreshes, not publication or persistence of an in-flight fetch. Cache-first lookup and stale compatible lookup on an unknown OpenAI slug remain independent of polling.
+
 ## Refresh procedure
 
 1. Extract only the `models` array from a server-populated cache into the bundled `{"models": [...]}` object. Leave cache timestamps, ETags and local state out of the catalog.

@@ -439,9 +439,8 @@ impl ModelsManager {
             Some(cache) => cache,
             None => return false,
         };
-        let models = cache.models.clone();
-        *self.etag.write().await = cache.etag.clone();
-        self.apply_remote_models(models.clone()).await;
+        *self.etag.write().await = cache.etag;
+        self.apply_remote_models(cache.models).await;
         true
     }
 

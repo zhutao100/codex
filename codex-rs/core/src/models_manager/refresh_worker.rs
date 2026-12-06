@@ -7,7 +7,7 @@ use crate::models_manager::manager::RefreshStrategy;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-const MODELS_REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 60);
+const MODELS_REFRESH_INTERVAL: Duration = Duration::from_secs(270);
 
 #[derive(Debug)]
 pub struct ModelsRefreshWorker {
