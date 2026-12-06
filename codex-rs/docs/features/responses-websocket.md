@@ -59,6 +59,12 @@ The handshake's `x-codex-websocket-max-message-bytes` is optional. Compare a val
 
 The connect timeout is a fixed 10 seconds in `core/src/client.rs`; provider configuration does not expose `websocket_connect_timeout_ms`. The secure-WebSocket call passes no custom TLS connector, and there is no shared custom-CA environment policy for HTTP and WebSockets. If custom-CA support is needed, implement one shared certificate/provider policy for both transports and test the same chain against each; HTTP success alone does not establish secure-WebSocket compatibility.
 
+There is no generation warmup or proactive idle keepalive. The pump handles Pings and detects observed closure, but cannot promptly detect a silently dropped idle flow. Consider idle recovery only after reproducing that failure on the target route, and preconnect only when it can overlap useful idle time without blocking ordinary work.
+
+## Performance evaluation
+
+Record full versus suffix bytes, handshake count, retries and reported cached and uncached tokens separately. Use equivalent history, model, effort, tools, provider and review policy. Compare first main answer and settled reviewed-task time separately; title setup is its own request. Loopback tests establish wire behavior; only paired live runs can establish hosted cache usage, latency or quality gains.
+
 ## Implementation and checks
 
 |Concern|Entry point|
@@ -68,4 +74,4 @@ The connect timeout is a fixed 10 seconds in `core/src/client.rs`; provider conf
 |Shared event semantics|[`codex-api/src/sse/responses.rs`](../../codex-api/src/sse/responses.rs)|
 |Retry budget and cancellation|[`core/src/session/turn.rs`](../../core/src/session/turn.rs), [`core/src/client_common.rs`](../../core/src/client_common.rs)|
 
-[`client_websockets.rs`](../../core/tests/suite/client_websockets.rs) checks compatible U2/U3 suffixes on one handshake, fresh turn routing, review repair and new-scope replay, stale-ID and idle reconnect, pause/continue, compaction, and provider isolation. [`auto_rename_thread.rs`](../../core/tests/suite/auto_rename_thread.rs) exercises title and reviewer ownership. [`websocket_fallback.rs`](../../core/tests/suite/websocket_fallback.rs) covers oversized full-history replay, upgrade failure, retry exhaustion, and sticky fallback. Use the localhost-capable test guard; a skipped fixture is not transport coverage. These tests establish request shape and lifecycle, not live-service latency or cache-hit rates.
+[`client_websockets.rs`](../../core/tests/suite/client_websockets.rs) checks compatible U2/U3 suffixes on one handshake, fresh turn routing, review repair and new-scope replay, stale-ID and idle reconnect, pause/continue, compaction, restart, and provider isolation. [`auto_rename_thread.rs`](../../core/tests/suite/auto_rename_thread.rs) exercises title and reviewer ownership. [`websocket_fallback.rs`](../../core/tests/suite/websocket_fallback.rs) covers oversized full-history replay, upgrade failure, retry exhaustion, and sticky fallback. Use the localhost-capable test guard; a skipped fixture is not transport coverage. These tests establish request shape and lifecycle, not live-service latency or cache-hit rates.
