@@ -10,7 +10,6 @@ use crate::error::Result as CoreResult;
 use crate::model_provider_info::ModelProviderInfo;
 use crate::models_manager::collaboration_mode_presets::builtin_collaboration_mode_presets;
 use crate::models_manager::model_info;
-use crate::models_manager::model_presets::builtin_model_presets;
 use crate::models_manager::model_presets::bundled_models;
 use codex_api::ModelsClient;
 use codex_api::ReqwestTransport;
@@ -46,7 +45,6 @@ pub enum RefreshStrategy {
 /// Coordinates remote model discovery plus cached metadata on disk.
 #[derive(Debug)]
 pub struct ModelsManager {
-    local_models: Vec<ModelPreset>,
     remote_models: RwLock<Vec<ModelInfo>>,
     auth_manager: Arc<AuthManager>,
     etag: RwLock<Option<String>>,
@@ -57,12 +55,11 @@ pub struct ModelsManager {
 impl ModelsManager {
     /// Construct a manager scoped to the provided `AuthManager`.
     ///
-    /// Uses `codex_home` to store cached model metadata and initializes with built-in presets.
+    /// Uses `codex_home` to store cached model metadata and initializes with bundled metadata.
     pub fn new(codex_home: PathBuf, auth_manager: Arc<AuthManager>) -> Self {
         let cache_path = codex_home.join(MODEL_CACHE_FILE);
         let cache_manager = ModelsCacheManager::new(cache_path, DEFAULT_MODEL_CACHE_TTL);
         Self {
-            local_models: builtin_model_presets(auth_manager.auth_mode()),
             remote_models: RwLock::new(bundled_models().to_vec()),
             auth_manager,
             etag: RwLock::new(None),
@@ -85,8 +82,7 @@ impl ModelsManager {
         {
             error!("failed to refresh available models: {err}");
         }
-        let remote_models = self.get_remote_models_for_picker(config).await;
-        self.build_available_models(Self::overlaid_candidates_for_picker(remote_models, config))
+        self.build_available_models(self.picker_candidates(config).await)
     }
 
     /// List collaboration mode presets.
@@ -100,13 +96,7 @@ impl ModelsManager {
     ///
     /// Returns an error if the internal lock cannot be acquired.
     pub fn try_list_models(&self, config: &Config) -> Result<Vec<ModelPreset>, TryLockError> {
-        let remote_models = self.try_get_remote_models_for_picker(config)?;
-        Ok(
-            self.build_available_models(Self::overlaid_candidates_for_picker(
-                remote_models,
-                config,
-            )),
-        )
+        Ok(self.build_available_models(self.try_picker_candidates(config)?))
     }
 
     // todo(aibrahim): should be visible to core only and sent on session_configured event
@@ -129,9 +119,7 @@ impl ModelsManager {
         {
             error!("failed to refresh available models: {err}");
         }
-        let remote_models = self.get_remote_models_for_picker(config).await;
-        let available = self
-            .build_available_models(Self::overlaid_candidates_for_picker(remote_models, config));
+        let available = self.build_available_models(self.picker_candidates(config).await);
         available
             .iter()
             .find(|model| model.is_default)
@@ -409,7 +397,7 @@ impl ModelsManager {
         self.etag.read().await.clone()
     }
 
-    /// Replace the cached remote models and rebuild the derived presets list.
+    /// Replace the cached catalog, taking remote metadata over bundled metadata per slug.
     async fn apply_remote_models(&self, models: Vec<ModelInfo>) {
         let mut existing_models = bundled_models().to_vec();
         for model in models {
@@ -444,29 +432,16 @@ impl ModelsManager {
         true
     }
 
-    /// Merge remote model metadata into picker-ready presets, preserving existing entries.
-    fn build_available_models(&self, mut remote_models: Vec<ModelInfo>) -> Vec<ModelPreset> {
-        remote_models.sort_by(|a, b| a.priority.cmp(&b.priority));
-
-        let remote_presets: Vec<ModelPreset> = remote_models.into_iter().map(Into::into).collect();
-        let existing_presets = self.local_models.clone();
-        let mut merged_presets = ModelPreset::merge(remote_presets, existing_presets);
+    fn build_available_models(&self, mut models: Vec<ModelInfo>) -> Vec<ModelPreset> {
+        models.sort_by_key(|model| model.priority);
         let chatgpt_mode = matches!(self.auth_manager.auth_mode(), Some(AuthMode::Chatgpt));
-        merged_presets = ModelPreset::filter_by_auth(merged_presets, chatgpt_mode);
-
-        for preset in &mut merged_presets {
-            preset.is_default = false;
-        }
-        if let Some(default) = merged_presets
-            .iter_mut()
-            .find(|preset| preset.show_in_picker)
-        {
-            default.is_default = true;
-        } else if let Some(default) = merged_presets.first_mut() {
+        let mut presets =
+            ModelPreset::filter_by_auth(models.into_iter().map(Into::into).collect(), chatgpt_mode);
+        let default_idx = presets.iter().position(|preset| preset.show_in_picker);
+        if let Some(default) = presets.get_mut(default_idx.unwrap_or(0)) {
             default.is_default = true;
         }
-
-        merged_presets
+        presets
     }
 
     #[cfg(test)]
@@ -474,23 +449,22 @@ impl ModelsManager {
         self.remote_models.read().await.clone()
     }
 
-    async fn get_remote_models_for_picker(&self, config: &Config) -> Vec<ModelInfo> {
-        if Self::picker_uses_openai(config) {
-            self.remote_models.read().await.clone()
+    async fn picker_candidates(&self, config: &Config) -> Vec<ModelInfo> {
+        let openai = if Self::picker_uses_openai(config) {
+            Some(self.remote_models.read().await.clone())
         } else {
-            Vec::new()
-        }
+            None
+        };
+        Self::overlaid_candidates_for_picker(openai, config)
     }
 
-    fn try_get_remote_models_for_picker(
-        &self,
-        config: &Config,
-    ) -> Result<Vec<ModelInfo>, TryLockError> {
-        if Self::picker_uses_openai(config) {
-            Ok(self.remote_models.try_read()?.clone())
+    fn try_picker_candidates(&self, config: &Config) -> Result<Vec<ModelInfo>, TryLockError> {
+        let openai = if Self::picker_uses_openai(config) {
+            Some(self.remote_models.try_read()?.clone())
         } else {
-            Ok(Vec::new())
-        }
+            None
+        };
+        Ok(Self::overlaid_candidates_for_picker(openai, config))
     }
 
     fn picker_uses_openai(config: &Config) -> bool {
@@ -504,11 +478,17 @@ impl ModelsManager {
     }
 
     fn overlaid_candidates_for_picker(
-        mut remote_models: Vec<ModelInfo>,
+        openai: Option<Vec<ModelInfo>>,
         config: &Config,
     ) -> Vec<ModelInfo> {
+        let Some(mut models) = openai else {
+            return match &config.model_overlay {
+                Some(overlay) => overlay.apply_to_candidates(bundled_models()),
+                None => bundled_models().to_vec(),
+            };
+        };
         let Some(overlay) = &config.model_overlay else {
-            return remote_models;
+            return models;
         };
         if config.model_provider_id != "openai"
             || overlay
@@ -516,15 +496,15 @@ impl ModelsManager {
                 .iter()
                 .any(|entry| !Self::uses_openai_catalog(&entry.slug, config))
         {
-            remote_models.retain(|model| Self::uses_openai_catalog(&model.slug, config));
-            remote_models.extend(
+            models.retain(|model| Self::uses_openai_catalog(&model.slug, config));
+            models.extend(
                 bundled_models()
                     .iter()
                     .filter(|model| !Self::uses_openai_catalog(&model.slug, config))
                     .cloned(),
             );
         }
-        overlay.apply_to_candidates(&remote_models)
+        overlay.apply_to_candidates(&models)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -537,7 +517,6 @@ impl ModelsManager {
         let cache_path = codex_home.join(MODEL_CACHE_FILE);
         let cache_manager = ModelsCacheManager::new(cache_path, DEFAULT_MODEL_CACHE_TTL);
         Self {
-            local_models: builtin_model_presets(auth_manager.auth_mode()),
             remote_models: RwLock::new(bundled_models().to_vec()),
             auth_manager,
             etag: RwLock::new(None),
@@ -552,7 +531,7 @@ impl ModelsManager {
         if let Some(model) = model {
             return model.to_string();
         }
-        let presets = builtin_model_presets(None);
+        let presets = super::model_presets::all_model_presets();
         presets
             .iter()
             .find(|preset| preset.show_in_picker)
@@ -1008,9 +987,8 @@ mod tests {
         let auth_manager =
             AuthManager::from_auth_for_testing(CodexAuth::from_api_key("Test API Key"));
         let provider = provider_for("http://example.test".to_string());
-        let mut manager =
+        let manager =
             ModelsManager::with_provider(codex_home.path().to_path_buf(), auth_manager, provider);
-        manager.local_models = Vec::new();
 
         let hidden_model = remote_model_with_visibility("hidden", "Hidden", 0, "hide");
         let visible_model = remote_model_with_visibility("visible", "Visible", 1, "list");

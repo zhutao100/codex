@@ -1,5 +1,5 @@
-use crate::auth::AuthMode;
 use codex_protocol::openai_models::ModelInfo;
+#[cfg(any(test, feature = "test-support"))]
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelsResponse;
 use once_cell::sync::Lazy;
@@ -24,6 +24,7 @@ pub(crate) fn bundled_responses_lite(slug: &str) -> Option<bool> {
         .use_responses_lite
 }
 
+#[cfg(any(test, feature = "test-support"))]
 static PRESETS: Lazy<Vec<ModelPreset>> = Lazy::new(|| {
     let mut models = bundled_models().to_vec();
     models.sort_by_key(|model| model.priority);
@@ -33,10 +34,6 @@ static PRESETS: Lazy<Vec<ModelPreset>> = Lazy::new(|| {
     }
     presets
 });
-
-pub(super) fn builtin_model_presets(_auth_mode: Option<AuthMode>) -> Vec<ModelPreset> {
-    PRESETS.iter().cloned().collect()
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn all_model_presets() -> &'static Vec<ModelPreset> {
