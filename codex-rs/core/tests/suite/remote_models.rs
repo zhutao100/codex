@@ -9,6 +9,7 @@ use codex_core::CodexAuth;
 use codex_core::ModelProviderInfo;
 use codex_core::built_in_model_providers;
 use codex_core::config::Config;
+use codex_core::features::Feature;
 use codex_core::models_manager::manager::ModelsManager;
 use codex_core::models_manager::manager::RefreshStrategy;
 use codex_core::protocol::AskForApproval;
@@ -17,6 +18,7 @@ use codex_core::protocol::ExecCommandSource;
 use codex_core::protocol::Op;
 use codex_core::protocol::SandboxPolicy;
 use codex_protocol::config_types::ReasoningSummary;
+use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelPreset;
@@ -54,6 +56,81 @@ use wiremock::BodyPrintLimit;
 use wiremock::MockServer;
 
 const REMOTE_MODEL_SLUG: &str = "codex-test";
+
+#[test_case::test_case("gpt-6.2-sol", 500_000)]
+#[test_case::test_case("gpt-6.2-astra", 272_000)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bundled_gpt_6_2_uses_direct_tools_without_discovery(
+    model: &'static str,
+    context_window: i64,
+) -> Result<()> {
+    skip_if_no_network_unless_localhost!(Ok(()));
+
+    let server = MockServer::start().await;
+    let response = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("bundled"),
+            ev_completed("bundled"),
+        ]),
+    )
+    .await;
+    let test = test_codex()
+        .with_config(move |config| {
+            config.model = Some(model.to_owned());
+            config.model_reasoning_effort = Some(ReasoningEffort::Max);
+            config.features.enable(Feature::UnifiedExec);
+            config.web_search_mode = Some(WebSearchMode::Live);
+            config.responses_transport = codex_core::config::types::ResponsesTransport::Http;
+        })
+        .build(&server)
+        .await?;
+    let metadata = test
+        .thread_manager
+        .get_models_manager()
+        .get_model_info(model, &test.config)
+        .await;
+    assert_eq!(metadata.context_window, Some(context_window));
+    assert_eq!(metadata.max_context_window, Some(872_000));
+
+    test.codex
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "Check the bundled profile.".into(),
+                text_elements: vec![],
+            }],
+            final_output_json_schema: None,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let request = response.single_request().body_json();
+    assert_eq!(request["model"], model);
+    assert_eq!(request["reasoning"], json!({"effort":"max"}));
+    assert_eq!(base_instructions_text(&request), metadata.base_instructions);
+    let tools = request["tools"].as_array().expect("tools");
+    for name in ["exec_command", "write_stdin", "apply_patch"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+    }
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["type"] == "web_search" && tool["external_web_access"] == true)
+    );
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["name"] != "exec" && tool["name"] != "web.run")
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        1
+    );
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_models_remote_model_uses_unified_exec() -> Result<()> {

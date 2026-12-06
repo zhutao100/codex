@@ -89,7 +89,8 @@ async fn automatic_title_and_clean_review_do_not_replace_the_main_websocket_chai
         .model_providers
         .insert("review-fixture".into(), review_provider);
     config.review_model_provider = Some("review-fixture".into());
-    config.review_model = Some("gpt-6-astra".into());
+    config.review_model = Some("gpt-6.2-astra".into());
+    config.model_reasoning_effort = Some(ReasoningEffort::Max);
     config.features.enable(Feature::AutoRenameThread);
     config
         .features
@@ -145,7 +146,8 @@ async fn automatic_title_and_clean_review_do_not_replace_the_main_websocket_chai
     for connection in review.connections() {
         assert_eq!(connection.len(), 1);
         let reviewer = connection[0].body_json();
-        assert_eq!(reviewer["model"], "gpt-6-astra");
+        assert_eq!(reviewer["model"], "gpt-6.2-astra");
+        assert_eq!(reviewer["reasoning"], json!({"effort":"max"}));
         assert_ne!(reviewer["prompt_cache_key"], first["prompt_cache_key"]);
         assert!(reviewer.get("previous_response_id").is_none());
     }

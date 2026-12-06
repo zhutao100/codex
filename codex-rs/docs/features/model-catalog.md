@@ -33,8 +33,10 @@ The direct TUI's worker refreshes immediately, then waits 270 seconds after each
 
 ## Refresh procedure
 
+The bundle covers GPT-6.2 Sol and Astra for explicit selection without discovery. It preserves their instruction templates as both template and legacy base, and retains context and reasoning metadata; it does not select code mode, a Lite transport, or unregistered tools. Offline default selection remains GPT-6.1 Sol.
+
 1. Extract only the `models` array from a server-populated cache into the bundled `{"models": [...]}` object. Leave cache timestamps, ETags and local state out of the catalog.
-2. Preserve metadata and instructions exactly; inspect structured summaries rather than dumping full prompts.
+2. Project records to the supported schema before bundling. Preserve supported metadata and exact instruction text; inspect structured summaries rather than dumping full prompts. Keep base and template distinct until their consolidation can preserve [overlay fallback](model-overlay.md#effective-instructions) without a parallel compatibility path.
 3. Update affected selectors, examples and snapshots; remove unused retired prompt assets. Check [custom model overlays](model-overlay.md) when changing metadata/instruction resolution.
 4. Check offline presets, discovery/cache behavior, naming requests and the affected picker/app-server model-list tests.
 
@@ -46,6 +48,7 @@ The direct TUI's worker refreshes immediately, then waits 270 seconds after each
 |Compile-time version and suffix removal|[Version tests](../../core/src/models_manager/version_tests.rs)|
 |Query/cache version, ETag renewal and reuse|[Cache TTL suite](../../core/tests/suite/models_cache_ttl.rs)|
 |Naming selection and private request instructions|[Auto-rename suite](../../core/tests/suite/auto_rename_thread.rs)|
+|Offline profiles, instructions and direct tools|[Remote model suite](../../core/tests/suite/remote_models.rs)|
 |RPC model metadata and pagination|[App-server model list](../../app-server/tests/suite/v2/model_list.rs)|
 
 Use [scoped validation](../development.md#scoped-validation). To check a compile-time override, rebuild the focused version/cache tests with a prerelease-plus-build value such as `CODEX_VERSION_OVERRIDE=1.2.3-alpha.4+build.5`.
