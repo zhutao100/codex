@@ -13,8 +13,12 @@ use codex_core::X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER;
 use codex_core::error::CodexErr;
 use codex_core::features::Feature;
 use codex_core::models_manager::manager::ModelsManager;
+use codex_core::models_manager::overlay::ModelOverlay;
+use codex_core::models_manager::overlay::ModelOverlayEntry;
+use codex_core::protocol::AskForApproval;
 use codex_core::protocol::EventMsg;
 use codex_core::protocol::Op;
+use codex_core::protocol::SandboxPolicy;
 use codex_core::protocol::SessionSource;
 use codex_otel::OtelManager;
 use codex_otel::TelemetryAuthMode;
@@ -37,6 +41,9 @@ use core_test_support::responses::ev_message_item_added;
 use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_reasoning_item;
 use core_test_support::responses::ev_response_created;
+use core_test_support::responses::mount_sse_once;
+use core_test_support::responses::sse;
+use core_test_support::responses::start_mock_server;
 use core_test_support::responses::start_websocket_server;
 use core_test_support::responses::start_websocket_server_with_headers;
 use core_test_support::skip_if_no_network_unless_localhost;
@@ -1178,6 +1185,109 @@ async fn responses_websocket_cache_is_scoped_by_provider() {
 
     primary_server.shutdown().await;
     secondary_server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_only_provider_turn_retires_the_ordinary_websocket_chain() -> anyhow::Result<()> {
+    skip_if_no_network_unless_localhost!(Ok(()));
+
+    const WS_MODEL: &str = "gpt-6.1-sol";
+    const HTTP_MODEL: &str = "http-only-model";
+    let reply = |id, text| {
+        vec![
+            ev_response_created(id),
+            ev_assistant_message(id, text),
+            ev_completed(id),
+        ]
+    };
+    let ws = start_websocket_server_with_headers(vec![
+        WebSocketConnectionConfig {
+            requests: vec![reply("a1", "First answer"), reply("stale", "Stale route")],
+            response_headers: Vec::new(),
+            keep_open: true,
+        },
+        WebSocketConnectionConfig {
+            requests: vec![reply("a2", "Final answer")],
+            response_headers: Vec::new(),
+            keep_open: false,
+        },
+    ])
+    .await;
+    let http = start_mock_server().await;
+    let http_request = mount_sse_once(&http, sse(reply("b1", "HTTP answer"))).await;
+    let mut builder = test_codex().with_model(WS_MODEL).with_config({
+        let base_url = format!("{}/v1", http.uri());
+        move |config| {
+            let mut provider = config.model_provider.clone();
+            provider.base_url = Some(base_url);
+            provider.supports_websockets = false;
+            config.model_providers.insert("http-only".into(), provider);
+            config.model_overlay = Some(ModelOverlay {
+                models: vec![ModelOverlayEntry {
+                    slug: HTTP_MODEL.into(),
+                    model_provider: Some("http-only".into()),
+                    patch: Default::default(),
+                    final_instruction_override: None,
+                }],
+                ..Default::default()
+            });
+        }
+    });
+    let test = builder.build_with_websocket_server(&ws).await?;
+    for (model, text) in [
+        (WS_MODEL, "first question"),
+        (HTTP_MODEL, "HTTP question"),
+        (WS_MODEL, "final question"),
+    ] {
+        test.codex
+            .submit(Op::UserTurn {
+                items: vec![UserInput::Text {
+                    text: text.into(),
+                    text_elements: Vec::new(),
+                }],
+                final_output_json_schema: None,
+                cwd: test.cwd.path().to_path_buf(),
+                approval_policy: AskForApproval::Never,
+                sandbox_policy: SandboxPolicy::DangerFullAccess,
+                model: model.into(),
+                effort: None,
+                summary: None,
+                collaboration_mode: None,
+                personality: None,
+                service_tier: None,
+            })
+            .await?;
+        wait_for_event(&test.codex, |event| match event {
+            EventMsg::Error(error) => panic!("turn for {model} failed: {}", error.message),
+            EventMsg::TurnComplete(_) => true,
+            _ => false,
+        })
+        .await;
+    }
+
+    assert_eq!(
+        http_request.single_request().body_json()["model"],
+        HTTP_MODEL
+    );
+    assert_eq!(ws.handshakes().len(), 2);
+    let connections = ws.connections();
+    assert_eq!(connections.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+    let replay = connections[1][0].body_json();
+    assert_eq!(replay["model"], WS_MODEL);
+    assert_eq!(replay.get("previous_response_id"), None);
+    let items = replay["input"].as_array().unwrap();
+    for question in ["first question", "HTTP question", "final question"] {
+        assert!(items.contains(&json!(message_item(question))));
+    }
+    for answer in ["First answer", "HTTP answer"] {
+        assert!(
+            items.iter().any(|item| {
+                item["role"] == "assistant" && item["content"][0]["text"] == answer
+            })
+        );
+    }
+    ws.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

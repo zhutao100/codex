@@ -1055,6 +1055,10 @@ impl ModelClientSession {
             let prepared = self.build_responses_request(prompt, endpoint).await?;
             let api_auth = request_auth.provider;
             self.bind_request_auth(api_auth.socket_auth(request_auth.auth_mode));
+            if matches!(self.websocket_owner, WebsocketOwner::Shared) {
+                // An intervening HTTP send must not leave an older route's chain in the pool.
+                self.client.clear_cached_websocket_connection();
+            }
             let transport = ReqwestTransport::new(build_reqwest_client());
             let compression = self.responses_request_compression(request_auth.auth_mode);
 

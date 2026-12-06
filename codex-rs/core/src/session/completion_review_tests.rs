@@ -9,7 +9,14 @@ use crate::completion_review::ReviewPromptFrames;
 use crate::completion_review::ReviewRequestFrame;
 use crate::completion_review::ReviewSampling;
 use crate::completion_review::ReviewSamplingInput;
+use crate::tasks::RegularTask;
 use codex_protocol::models::ResponseInputItem;
+use core_test_support::responses::WebSocketConnectionConfig;
+use core_test_support::responses::ev_assistant_message;
+use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_response_created;
+use core_test_support::responses::start_websocket_server_with_headers;
+use core_test_support::skip_if_no_network_unless_localhost;
 use pretty_assertions::assert_eq;
 use tokio::sync::Notify;
 
@@ -1269,6 +1276,149 @@ async fn completion_review_automatic_capture_failure_cannot_authorize_review() {
         matches!(event.msg, EventMsg::Warning(warning)
             if warning.message.contains("could not be persisted"))
     }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_completion_capture_cannot_publish_staged_websocket() {
+    skip_if_no_network_unless_localhost!();
+
+    let reply = |id, text| {
+        vec![
+            ev_response_created(id),
+            ev_assistant_message(id, text),
+            ev_completed(id),
+        ]
+    };
+    let server = start_websocket_server_with_headers(vec![
+        WebSocketConnectionConfig {
+            requests: vec![
+                reply("first", "First answer"),
+                reply("stale", "Wrong chain"),
+            ],
+            response_headers: Vec::new(),
+            keep_open: true,
+        },
+        WebSocketConnectionConfig {
+            requests: vec![reply("second", "Second answer")],
+            response_headers: Vec::new(),
+            keep_open: false,
+        },
+    ])
+    .await;
+    let (mut session, _, events) = make_session_and_context_with_rx().await;
+    let transport = crate::config::types::ResponsesTransport::Auto;
+    let (provider, source, verbosity) = {
+        let mut state = session.state.lock().await;
+        let settings = &mut state.session_configuration;
+        settings.provider.base_url = Some(format!("{}/v1", server.uri()));
+        settings.provider.supports_websockets = true;
+        let config = Arc::make_mut(&mut settings.original_config_do_not_use);
+        config.model_provider = settings.provider.clone();
+        config.responses_transport = transport;
+        (
+            settings.provider.clone(),
+            settings.session_source.clone(),
+            config.model_verbosity,
+        )
+    };
+    let unique = Arc::get_mut(&mut session).unwrap();
+    unique.services.model_client = ModelClient::new(
+        Some(Arc::clone(&unique.services.auth_manager)),
+        unique.conversation_id,
+        provider,
+        source,
+        verbosity,
+        transport,
+        false,
+        false,
+        None,
+        false,
+    );
+    let first = session.new_default_turn_with_sub_id("first".into()).await;
+    let (_home, _) = attach_recorder(&session, &first).await;
+    let wait_for_answer = || async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match events.recv().await.unwrap().msg {
+                    EventMsg::TurnComplete(complete) => return complete.last_agent_message,
+                    EventMsg::Error(error) => panic!("ordinary turn failed: {}", error.message),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    session
+        .spawn_task(
+            first,
+            steer_text_input("first request"),
+            RefuseCaptureAfterSampling,
+        )
+        .await;
+    assert_eq!(wait_for_answer().await.as_deref(), Some("First answer"));
+    assert!(session.completed_turn_for_review().await.is_none());
+
+    let second = session.new_default_turn_with_sub_id("second".into()).await;
+    session
+        .spawn_task(second, steer_text_input("second request"), RegularTask)
+        .await;
+    assert_eq!(wait_for_answer().await.as_deref(), Some("Second answer"));
+
+    assert_eq!(server.handshakes().len(), 2);
+    let connections = server.connections();
+    assert_eq!(connections.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+    let replay = connections[1][0].body_json();
+    assert_eq!(replay.get("previous_response_id"), None);
+    let input = replay["input"].as_array().unwrap();
+    assert_eq!(
+        input.last().unwrap()["content"][0]["text"],
+        "second request"
+    );
+    for text in ["first request", "First answer"] {
+        assert!(input.iter().any(|item| item["content"][0]["text"] == text));
+    }
+    server.shutdown().await;
+}
+
+struct RefuseCaptureAfterSampling;
+
+impl SessionTask for RefuseCaptureAfterSampling {
+    fn kind(&self) -> TaskKind {
+        TaskKind::Regular
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        session: Arc<SessionTaskContext>,
+        context: Arc<TurnContext>,
+        input: Vec<UserInput>,
+        cancellation: CancellationToken,
+    ) -> Option<String> {
+        let session = session.clone_session();
+        let answer = super::turn::run_turn(
+            Arc::clone(&session),
+            Arc::clone(&context),
+            input,
+            cancellation,
+        )
+        .await;
+        let turn = session
+            .turn_state_for_sub_id(&context.sub_id)
+            .await
+            .unwrap();
+        assert!(turn.lock().await.completed_websocket.is_some());
+        // Refuse the candidate at the capture boundary after real sampling staged the socket.
+        session
+            .state
+            .lock()
+            .await
+            .completion_review
+            .request_frame
+            .current_user_messages
+            .clear();
+        answer
+    }
 }
 
 #[tokio::test]

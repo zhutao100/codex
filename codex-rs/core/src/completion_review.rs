@@ -680,13 +680,13 @@ impl CompletionReviewState {
             })
     }
 
-    pub(crate) fn capture(&mut self, turn_id: String, cwd: PathBuf, text: String) {
+    pub(crate) fn capture(&mut self, turn_id: String, cwd: PathBuf, text: String) -> bool {
         if text.trim().is_empty()
             || self.input_revision != self.consumed_input_revision
             || !self.pending_inputs.is_empty()
             || self.request_frame.current_user_messages.is_empty()
         {
-            return;
+            return false;
         }
         if let Some(episode) = self.episode.as_mut()
             && episode.request_revision == self.input_revision
@@ -714,6 +714,7 @@ impl CompletionReviewState {
         self.recovery_model = None;
         self.recovery_settings = None;
         self.recovery_output_schema = None;
+        true
     }
 
     pub(crate) fn begin_review(&mut self, automatic: bool) -> Option<ReviewTicket> {

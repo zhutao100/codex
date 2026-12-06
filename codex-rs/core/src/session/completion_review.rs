@@ -1065,11 +1065,13 @@ impl Session {
         if state.completion_review.main_task_id.as_deref() != Some(&turn_context.sub_id) {
             return false;
         }
-        state.completion_review.capture(
+        if !state.completion_review.capture(
             turn_context.sub_id.clone(),
             turn_context.cwd.clone(),
             text.to_string(),
-        );
+        ) {
+            return false;
+        }
         if reserve_automatic {
             let _ = state.completion_review.begin_review(true);
         }
