@@ -1,16 +1,9 @@
-use std::path::Path;
-use std::sync::Arc;
-
 use anyhow::Result;
 use chrono::DateTime;
-use chrono::TimeZone;
 use chrono::Utc;
 use codex_core::CodexAuth;
+use codex_core::features::Feature;
 use codex_core::models_manager::manager::RefreshStrategy;
-use codex_core::protocol::EventMsg;
-use codex_core::protocol::Op;
-use codex_core::protocol::SandboxPolicy;
-use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelVisibility;
@@ -19,7 +12,6 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::openai_models::default_input_modalities;
-use codex_protocol::user_input::UserInput;
 use core_test_support::responses;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -27,10 +19,11 @@ use core_test_support::responses::ev_response_created;
 use core_test_support::responses::sse;
 use core_test_support::responses::sse_response;
 use core_test_support::test_codex::test_codex;
-use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::json;
+use std::path::Path;
 use wiremock::MockServer;
 
 const ETAG: &str = "\"models-etag-ttl\"";
@@ -41,7 +34,7 @@ const MISSING_VERSION_MODEL: &str = "codex-test-missing-version";
 const DIFFERENT_VERSION_MODEL: &str = "codex-test-different-version";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn renews_cache_ttl_on_matching_models_etag() -> Result<()> {
+async fn renews_cache_ttl_on_matching_models_etag_only_after_half_ttl() -> Result<()> {
     core_test_support::skip_if_no_network_unless_localhost!(Ok(()));
 
     let server = MockServer::start().await;
@@ -59,12 +52,12 @@ async fn renews_cache_ttl_on_matching_models_etag() -> Result<()> {
     let mut builder = test_codex().with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing());
     builder = builder.with_config(|config| {
         config.model = Some("gpt-5".to_string());
+        config.features.enable(Feature::OutputTokenReplay);
         config.model_provider.request_max_retries = Some(0);
         config.model_provider.stream_max_retries = Some(1);
     });
 
     let test = builder.build(&server).await?;
-    let codex = Arc::clone(&test.codex);
     let config = test.config.clone();
 
     // Populate cache via initial refresh.
@@ -87,51 +80,63 @@ async fn renews_cache_ttl_on_matching_models_etag() -> Result<()> {
             .collect::<Vec<_>>(),
         vec![vec![("client_version".to_string(), client_version)]]
     );
-    let stale_time = Utc.timestamp_opt(0, 0).single().expect("valid epoch");
-    rewrite_cache_timestamp(&cache_path, stale_time).await?;
-
-    // Trigger responses with matching ETag, which should renew the cache TTL without another /models.
-    let response_body = sse(vec![
+    let untouched_cache = tokio::fs::read(&cache_path).await?;
+    let mut answer = ev_assistant_message("msg-1", "done");
+    answer["item"]["encrypted_content"] = json!("encoded-answer");
+    let recent_response = sse(vec![
         ev_response_created("resp-1"),
-        ev_assistant_message("msg-1", "done"),
+        answer,
         ev_completed("resp-1"),
     ]);
-    let _responses_mock = responses::mount_response_once(
+    let recent_request = responses::mount_response_once(
         &server,
-        sse_response(response_body).insert_header("X-Models-Etag", ETAG),
+        sse_response(recent_response).insert_header("X-Models-Etag", ETAG),
     )
     .await;
+    test.submit_turn("hi").await?;
+    assert_eq!(tokio::fs::read(&cache_path).await?, untouched_cache);
 
-    codex
-        .submit(Op::UserTurn {
-            items: vec![UserInput::Text {
-                text: "hi".into(),
-                text_elements: Vec::new(),
-            }],
-            final_output_json_schema: None,
-            cwd: test.cwd_path().to_path_buf(),
-            approval_policy: codex_core::protocol::AskForApproval::Never,
-            sandbox_policy: SandboxPolicy::DangerFullAccess,
-            model: test.session_configured.model.clone(),
-            effort: None,
-            summary: ReasoningSummary::Auto,
-            collaboration_mode: None,
-            personality: None,
-            service_tier: None,
-        })
-        .await?;
-
-    let _ = wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let older_time = Utc::now() - chrono::Duration::seconds(210);
+    rewrite_cache_timestamp(&cache_path, older_time).await?;
+    let older_response = sse(vec![
+        ev_response_created("resp-2"),
+        ev_assistant_message("msg-2", "done again"),
+        ev_completed("resp-2"),
+    ]);
+    let older_request = responses::mount_response_once(
+        &server,
+        sse_response(older_response).insert_header("X-Models-Etag", ETAG),
+    )
+    .await;
+    test.submit_turn("continue").await?;
 
     let refreshed_cache = read_cache(&cache_path).await?;
     assert!(
-        refreshed_cache.fetched_at > stale_time,
+        refreshed_cache.fetched_at > older_time,
         "cache TTL should be renewed"
+    );
+    assert_eq!(
+        (refreshed_cache.etag.as_deref(), refreshed_cache.models),
+        (Some(ETAG), vec![remote_model])
     );
     assert_eq!(
         models_mock.requests().len(),
         1,
         "/models should not refetch on matching etag"
+    );
+
+    let first = recent_request.single_request().body_json();
+    let next = older_request.single_request().body_json();
+    assert_eq!(
+        (&next["input"][0], &next["tools"]),
+        (&first["input"][0], &first["tools"])
+    );
+    assert!(
+        next["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["encrypted_content"] == "encoded-answer")
     );
 
     // Cached models remain usable offline.

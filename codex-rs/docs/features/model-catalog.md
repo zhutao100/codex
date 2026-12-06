@@ -25,6 +25,8 @@ Only the selected `openai` provider identity participates in remote discovery; f
 
 Use this same normalized version in the `/models` query, persisted `models_cache.json` and compatibility checks. A mismatched cache is ignored and refreshed normally; no manual migration is needed. Runtime environment changes do not alter a compiled version. TTL and ETag behavior are independent of version normalization.
 
+The disk TTL is five minutes. A changed response ETag triggers refresh; a matching one reads and validates the cache but rewrites its timestamp only after half the TTL. Renewal does not change the server snapshot or extend a different ETag or client version.
+
 ## Refresh procedure
 
 1. Extract only the `models` array from a server-populated cache into the bundled `{"models": [...]}` object. Leave cache timestamps, ETags and local state out of the catalog.

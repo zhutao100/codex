@@ -306,8 +306,13 @@ impl ModelsManager {
             return;
         }
         let current_etag = self.get_etag().await;
-        if current_etag.clone().is_some() && current_etag.as_deref() == Some(etag.as_str()) {
-            if let Err(err) = self.cache_manager.renew_cache_ttl().await {
+        if current_etag.as_deref() == Some(etag.as_str()) {
+            let client_version = crate::models_manager::client_version_to_whole();
+            if let Err(err) = self
+                .cache_manager
+                .renew_cache_ttl(&etag, &client_version)
+                .await
+            {
                 error!("failed to renew cache TTL: {err}");
             }
             return;

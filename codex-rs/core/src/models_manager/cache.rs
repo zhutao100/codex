@@ -68,12 +68,22 @@ impl ModelsCacheManager {
         }
     }
 
-    /// Renew the cache TTL by updating the fetched_at timestamp to now.
-    pub(crate) async fn renew_cache_ttl(&self) -> io::Result<()> {
+    /// Renew a matching entry after half its TTL has elapsed.
+    pub(crate) async fn renew_cache_ttl(
+        &self,
+        etag: &str,
+        expected_version: &str,
+    ) -> io::Result<()> {
         let mut cache = match self.load().await? {
             Some(cache) => cache,
             None => return Err(io::Error::new(ErrorKind::NotFound, "cache not found")),
         };
+        if cache.etag.as_deref() != Some(etag)
+            || cache.client_version.as_deref() != Some(expected_version)
+            || cache.is_fresh(self.cache_ttl / 2)
+        {
+            return Ok(());
+        }
         cache.fetched_at = Utc::now();
         self.save_internal(&cache).await
     }
