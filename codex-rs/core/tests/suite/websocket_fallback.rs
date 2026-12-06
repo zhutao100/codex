@@ -2,7 +2,20 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
+use codex_core::AuthManager;
+use codex_core::CodexAuth;
+use codex_core::ThreadManager;
+use codex_core::config::types::ResponsesTransport;
 use codex_core::features::Feature;
+use codex_core::models_manager::overlay::ModelInfoPatch;
+use codex_core::models_manager::overlay::ModelOverlay;
+use codex_core::models_manager::overlay::ModelOverlayEntry;
+use codex_core::protocol::EventMsg;
+use codex_core::protocol::Op;
+use codex_core::protocol::SessionSource;
+use codex_protocol::openai_models::ModelVisibility;
+use codex_protocol::user_input::UserInput;
+use core_test_support::load_default_config_for_test;
 use core_test_support::responses;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -11,13 +24,16 @@ use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
+use core_test_support::responses::start_websocket_server;
 use core_test_support::skip_if_no_network_unless_localhost;
 use core_test_support::test_codex::test_codex;
+use core_test_support::wait_for_event;
 use futures::SinkExt;
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
@@ -29,6 +45,7 @@ use tokio_tungstenite::tungstenite::handshake::server::Response;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use wiremock::Mock;
+use wiremock::MockServer;
 use wiremock::ResponseTemplate;
 use wiremock::http::Method;
 use wiremock::matchers::method;
@@ -201,6 +218,158 @@ async fn websocket_size_fallback(
         sse(vec![ev_response_created("http"), ev_completed("http")]),
     )
     .await;
+    let SizeFixture {
+        base_url,
+        uploads,
+        mut server,
+    } = start_size_fixture(&http, case).await?;
+    let mut builder = test_codex().with_config(move |config| {
+        config.features.enable(Feature::OutputTokenReplay);
+        config.model_provider.base_url = Some(base_url);
+        config.responses_transport = ResponsesTransport::Auto;
+        config.model_provider.supports_websockets = true;
+        config.model_provider.stream_max_retries = Some(1);
+        config.model_provider.request_max_retries = Some(0);
+    });
+    let test = builder.build(&http).await?;
+    test.submit_turn("first request").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), http_posts);
+    {
+        let uploads = uploads.lock().await;
+        assert_eq!(uploads.len(), ws_uploads);
+        if matches!(case, WireCase::RejectToolRound) {
+            let request = requests[0].body_json();
+            let first_input = uploads[0]["input"].as_array().context("initial WS input")?;
+            let replay = request["input"].as_array().context("HTTP replay input")?;
+            assert_eq!(&replay[..first_input.len()], first_input);
+            let call = replay
+                .iter()
+                .find(|item| item["type"] == "function_call")
+                .context("replayed function call")?;
+            assert_eq!(call["encrypted_content"], "encoded-call");
+            assert_eq!(
+                requests[0].function_call_output("tool-call"),
+                uploads[1]["input"][0]
+            );
+        }
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_title_retries_early_size_close_without_retiring_main_chain() -> Result<()> {
+    skip_if_no_network_unless_localhost!(Ok(()));
+
+    const TITLE_MODEL: &str = "gpt-6-luna";
+    let reply = |id, text| {
+        vec![
+            ev_response_created(id),
+            ev_assistant_message(id, text),
+            ev_completed(id),
+        ]
+    };
+    let main =
+        start_websocket_server(vec![vec![reply("main-1", "Done"), reply("main-2", "Done")]]).await;
+    let http = responses::start_mock_server().await;
+    let title = mount_sse_once(&http, sse(reply("title", "Conversation title"))).await;
+    let SizeFixture {
+        base_url,
+        uploads,
+        mut server,
+    } = start_size_fixture(&http, WireCase::Reject).await?;
+    let home = TempDir::new()?;
+    let mut config = load_default_config_for_test(&home).await;
+    config.model = Some("gpt-6.1-sol".into());
+    config.model_provider.base_url = Some(format!("{}/v1", main.uri()));
+    config.model_provider.supports_websockets = true;
+    config.responses_transport = ResponsesTransport::Auto;
+    let mut title_provider = config.model_provider.clone();
+    title_provider.base_url = Some(base_url);
+    config
+        .model_providers
+        .insert("titles".into(), title_provider);
+    config.model_overlay = Some(ModelOverlay {
+        models: vec![ModelOverlayEntry {
+            slug: TITLE_MODEL.into(),
+            model_provider: Some("titles".into()),
+            patch: ModelInfoPatch {
+                visibility: Some(ModelVisibility::List),
+                supported_in_api: Some(true),
+                ..Default::default()
+            },
+            final_instruction_override: None,
+        }],
+        ..Default::default()
+    });
+    config.features.enable(Feature::AutoRenameThread);
+    let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("fixture"));
+    let manager = ThreadManager::new(config.codex_home.clone(), auth, SessionSource::Cli);
+    let started = manager.start_thread(config).await?;
+    for (text, wait_for_title) in [("first question", true), ("second question", false)] {
+        started
+            .thread
+            .submit(Op::UserInput {
+                items: vec![UserInput::Text {
+                    text: text.into(),
+                    text_elements: Vec::new(),
+                }],
+                final_output_json_schema: None,
+            })
+            .await?;
+        let mut named = !wait_for_title;
+        let mut complete = false;
+        wait_for_event(&started.thread, |event| {
+            match event {
+                EventMsg::ThreadNameUpdated(updated) => {
+                    assert_eq!(updated.thread_name.as_deref(), Some("Conversation title"));
+                    named = true;
+                }
+                EventMsg::TurnComplete(_) => complete = true,
+                EventMsg::Error(error) => panic!("turn or title failed: {}", error.message),
+                _ => {}
+            }
+            named && complete
+        })
+        .await;
+    }
+
+    {
+        let uploads = uploads.lock().await;
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0]["model"], TITLE_MODEL);
+        let request = title.single_request();
+        assert_eq!(request.body_json()["model"], TITLE_MODEL);
+        assert_eq!(request.body_json()["input"], uploads[0]["input"]);
+    }
+    assert_eq!(main.handshakes().len(), 1);
+    let requests = main.single_connection();
+    assert_eq!(requests.len(), 2);
+    let followup = requests[1].body_json();
+    assert_eq!(followup["previous_response_id"], "main-1");
+    assert_eq!(followup["input"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        followup["input"][0]["content"][0]["text"],
+        "second question"
+    );
+    started.thread.submit(Op::Shutdown).await?;
+    wait_for_event(&started.thread, |event| {
+        matches!(event, EventMsg::ShutdownComplete)
+    })
+    .await;
+    main.shutdown().await;
+    server.shutdown().await;
+    Ok(())
+}
+
+struct SizeFixture {
+    base_url: String,
+    uploads: Arc<Mutex<Vec<Value>>>,
+    server: JoinSet<Result<()>>,
+}
+
+async fn start_size_fixture(http: &MockServer, case: WireCase) -> Result<SizeFixture> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}/v1", listener.local_addr()?);
     let http_address = *http.address();
@@ -238,39 +407,11 @@ async fn websocket_size_fallback(
         }
     });
 
-    let mut builder = test_codex().with_config(move |config| {
-        config.features.enable(Feature::OutputTokenReplay);
-        config.model_provider.base_url = Some(base_url);
-        config.responses_transport = codex_core::config::types::ResponsesTransport::Auto;
-        config.model_provider.supports_websockets = true;
-        config.model_provider.stream_max_retries = Some(1);
-        config.model_provider.request_max_retries = Some(0);
-    });
-    let test = builder.build(&http).await?;
-    test.submit_turn("first request").await?;
-    let requests = mock.requests();
-    assert_eq!(requests.len(), http_posts);
-    {
-        let uploads = uploads.lock().await;
-        assert_eq!(uploads.len(), ws_uploads);
-        if matches!(case, WireCase::RejectToolRound) {
-            let request = requests[0].body_json();
-            let first_input = uploads[0]["input"].as_array().context("initial WS input")?;
-            let replay = request["input"].as_array().context("HTTP replay input")?;
-            assert_eq!(&replay[..first_input.len()], first_input);
-            let call = replay
-                .iter()
-                .find(|item| item["type"] == "function_call")
-                .context("replayed function call")?;
-            assert_eq!(call["encrypted_content"], "encoded-call");
-            assert_eq!(
-                requests[0].function_call_output("tool-call"),
-                uploads[1]["input"][0]
-            );
-        }
-    }
-    server.shutdown().await;
-    Ok(())
+    Ok(SizeFixture {
+        base_url,
+        uploads,
+        server,
+    })
 }
 
 async fn serve_size_fixture(

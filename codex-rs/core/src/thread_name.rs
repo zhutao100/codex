@@ -180,39 +180,50 @@ async fn stream_thread_name(
         .config
         .resolve_model_provider_for_model(&model_info.slug)?;
     let mut client_session = session.services.model_client.new_one_shot_session(provider);
-    let mut stream = client_session
-        .stream(
-            &prompt,
-            model_info,
-            &otel_manager,
-            Some(THREAD_NAME_REASONING_EFFORT),
-            Some(ReasoningSummaryConfig::None),
-            turn_context.service_tier.clone(),
-            None,
-        )
-        .await?;
     let mut last_message: Option<String> = None;
     let mut output_buffer = String::new();
-    let mut completed = false;
     let mut warned_server_model_mismatch = false;
-
-    while let Some(event) = stream.next().await {
-        match event? {
-            ResponseEvent::OutputItemDone(item) => {
-                if let Some(message) = last_assistant_message_from_item(&item, false) {
-                    last_message = Some(message);
+    let mut retried = false;
+    let completed = 'request: loop {
+        let mut stream = client_session
+            .stream(
+                &prompt,
+                model_info,
+                &otel_manager,
+                Some(THREAD_NAME_REASONING_EFFORT),
+                Some(ReasoningSummaryConfig::None),
+                turn_context.service_tier.clone(),
+                None,
+            )
+            .await?;
+        while let Some(event) = stream.next().await {
+            let event = match event {
+                Err(error)
+                    if !retried
+                        && client_session.try_switch_fallback_transport(
+                            &otel_manager,
+                            &error,
+                            false,
+                        ) =>
+                {
+                    retried = true;
+                    continue 'request;
                 }
-            }
-            ResponseEvent::OutputTextDelta(delta) => {
-                output_buffer.push_str(&delta);
-            }
-            ResponseEvent::Completed { .. } => {
-                completed = true;
-                break;
-            }
-            ResponseEvent::ServerModel(server_model) => {
-                if !server_model.eq_ignore_ascii_case(&model_info.slug)
-                    && !warned_server_model_mismatch
+                event => event?,
+            };
+            match event {
+                ResponseEvent::OutputItemDone(item) => {
+                    if let Some(message) = last_assistant_message_from_item(&item, false) {
+                        last_message = Some(message);
+                    }
+                }
+                ResponseEvent::OutputTextDelta(delta) => {
+                    output_buffer.push_str(&delta);
+                }
+                ResponseEvent::Completed { .. } => break 'request true,
+                ResponseEvent::ServerModel(server_model)
+                    if !server_model.eq_ignore_ascii_case(&model_info.slug)
+                        && !warned_server_model_mismatch =>
                 {
                     warned_server_model_mismatch = true;
                     let message = format!(
@@ -228,10 +239,11 @@ async fn stream_thread_name(
                         .send_event(turn_context, EventMsg::Warning(WarningEvent { message }))
                         .await;
                 }
+                _ => {}
             }
-            _ => {}
         }
-    }
+        break false;
+    };
 
     if !completed && last_message.is_none() && output_buffer.trim().is_empty() {
         return Err(CodexErr::Stream(
