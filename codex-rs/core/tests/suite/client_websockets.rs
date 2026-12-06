@@ -739,10 +739,80 @@ async fn responses_websocket_replays_full_history_when_cross_turn_response_is_mi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_websocket_resume_reconstructs_history_without_a_cached_chain()
+-> anyhow::Result<()> {
+    skip_if_no_network_unless_localhost!(Ok(()));
+    let mut answer = ev_assistant_message("assistant", "Prior work");
+    answer["item"]["encrypted_content"] = json!("opaque-resume");
+    let server = start_websocket_server(vec![
+        vec![vec![
+            ev_response_created("only-live"),
+            answer,
+            ev_completed("only-live"),
+        ]],
+        vec![vec![
+            ev_response_created("resumed"),
+            ev_completed("resumed"),
+        ]],
+    ])
+    .await;
+    let placeholder = core_test_support::responses::start_mock_server().await;
+    let base_url = format!("{}/v1", server.uri());
+    let builder = || {
+        let base_url = base_url.clone();
+        test_codex().with_config(move |config| {
+            config.model_provider.base_url = Some(base_url);
+            config.responses_transport = codex_core::config::types::ResponsesTransport::Auto;
+            config.features.enable(Feature::OutputTokenReplay);
+        })
+    };
+    let initial = builder().build(&placeholder).await?;
+    initial.submit_turn("First request").await?;
+    let rollout = initial.codex.rollout_path().unwrap();
+    initial.codex.submit(Op::Shutdown).await?;
+    wait_for_event(&initial.codex, |event| {
+        matches!(event, EventMsg::ShutdownComplete)
+    })
+    .await;
+
+    let resumed = builder()
+        .resume(&placeholder, Arc::clone(&initial.home), rollout)
+        .await?;
+    resumed.submit_turn("After restart").await?;
+    let requests = server.connections();
+    assert_eq!(requests.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+    let first = requests[0][0].body_json();
+    let replay = requests[1][0].body_json();
+    assert_eq!(replay.get("previous_response_id"), None);
+    let input = replay["input"].as_array().unwrap();
+    assert_eq!(input[0], first["input"][0]);
+    assert!(input.contains(&json!(message_item("First request"))));
+    assert!(
+        input
+            .iter()
+            .any(|item| item["encrypted_content"] == "opaque-resume")
+    );
+    assert_eq!(input.last(), Some(&json!(message_item("After restart"))));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_websocket_completion_review_followup_uses_incremental_create() {
     skip_if_no_network_unless_localhost!();
 
     let plan = r#"{"plan":[{"step":"Verify the review","status":"completed"}]}"#;
+    let review = |id, evaluation, fix_actions_advised| {
+        vec![
+            ev_response_created(id),
+            ev_assistant_message(
+                id,
+                &json!({"evaluation": evaluation, "fix_actions_advised": fix_actions_advised})
+                    .to_string(),
+            ),
+            ev_completed(id),
+        ]
+    };
     let server = start_websocket_server(vec![
         vec![
             vec![
@@ -766,47 +836,48 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
                 ev_assistant_message("replacement-answer", "Complete verified replacement."),
                 ev_completed("replacement"),
             ],
+            vec![
+                ev_response_created("final-replacement"),
+                ev_assistant_message("final-answer", "Final checked replacement."),
+                ev_completed("final-replacement"),
+            ],
             vec![ev_response_created("new-scope"), ev_completed("new-scope")],
         ],
-        vec![vec![
-            ev_response_created("review"),
-            ev_assistant_message(
-                "verdict",
-                r#"{"evaluation":"Verify the correction.","fix_actions_advised":true}"#,
-            ),
-            ev_completed("review"),
-        ]],
+        vec![review("review-1", "Verify the correction.", true)],
+        vec![review("review-2", "Verify the reported coverage.", true)],
+        vec![review("review-3", "No further work.", false)],
     ])
     .await;
     let mut builder = test_codex().with_config(|config| {
         config.responses_transport = codex_core::config::types::ResponsesTransport::Auto;
         config
             .features
-            .disable(Feature::AutoPostTurnCompletionReview);
+            .enable(Feature::AutoPostTurnCompletionReview);
     });
     let test = builder.build_with_websocket_server(&server).await.unwrap();
     test.submit_turn("Preserve the exact request and complete answer.")
         .await
         .unwrap();
-    test.codex.submit(Op::ReviewCompletedTurn).await.unwrap();
     wait_for_event(&test.codex, |event| match event {
         EventMsg::Error(event) => panic!("review follow-up failed: {}", event.message),
-        EventMsg::TurnComplete(event) if event.last_agent_message.is_some() => {
-            assert_eq!(
-                event.last_agent_message.as_deref(),
-                Some("Complete verified replacement.")
-            );
-            true
+        EventMsg::TurnComplete(event) => {
+            event.last_agent_message.as_deref() == Some("Final checked replacement.")
         }
         _ => false,
     })
     .await;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ExitedReviewMode(event) if event.post_turn_completion_review_output.as_ref().is_some_and(|result| !result.fix_actions_advised))
+    }).await;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(event) if event.last_agent_message.is_none())
+    }).await;
     test.submit_turn("A new user scope.").await.unwrap();
 
     let connections = server.connections();
     assert_eq!(
         connections.iter().map(Vec::len).collect::<Vec<_>>(),
-        vec![5, 1]
+        vec![6, 1, 1, 1]
     );
     let initial = connections[0][0].body_json();
     let followup = connections[0][1].body_json();
@@ -842,7 +913,16 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
             }])
         );
     }
-    let new_scope = connections[0][4].body_json();
+    let repeated = connections[0][4].body_json();
+    assert_eq!(repeated["previous_response_id"], "replacement");
+    let repeated_input = repeated["input"].as_array().unwrap();
+    assert_eq!(repeated_input.len(), 2);
+    assert!(
+        repeated_input[1]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Complete verified replacement."))
+    );
+    let new_scope = connections[0][5].body_json();
     assert_eq!(new_scope.get("previous_response_id"), None);
     let items = new_scope["input"].as_array().unwrap();
     assert_eq!(

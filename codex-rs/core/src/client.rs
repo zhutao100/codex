@@ -281,7 +281,10 @@ impl std::fmt::Debug for CachedWebsocketConnection {
 
 enum WebsocketStreamOutcome {
     Stream(ResponseStream),
-    FallbackToHttp(&'static str),
+    FallbackToHttp {
+        cause: &'static str,
+        trace_reason: &'static str,
+    },
 }
 
 impl ModelClient {
@@ -1169,9 +1172,10 @@ impl ModelClientSession {
                 Err(ApiError::Transport(TransportError::Http { status, .. }))
                     if status == StatusCode::UPGRADE_REQUIRED =>
                 {
-                    return Ok(WebsocketStreamOutcome::FallbackToHttp(
-                        "websocket_upgrade_required",
-                    ));
+                    return Ok(WebsocketStreamOutcome::FallbackToHttp {
+                        cause: "upgrade_required",
+                        trace_reason: "websocket_upgrade_required",
+                    });
                 }
                 Err(err) => return Err(map_api_error(err).into()),
             };
@@ -1220,9 +1224,10 @@ impl ModelClientSession {
             {
                 Ok(stream) => stream,
                 Err(ApiError::WebsocketMessageTooLarge) => {
-                    return Ok(WebsocketStreamOutcome::FallbackToHttp(
-                        "websocket_message_too_large",
-                    ));
+                    return Ok(WebsocketStreamOutcome::FallbackToHttp {
+                        cause: "websocket_message_too_large",
+                        trace_reason: "websocket_message_too_large",
+                    });
                 }
                 Err(err) => return Err(OpenStreamError::after_send(err, &prepared)),
             };
@@ -1307,9 +1312,12 @@ impl ModelClientSession {
                         .await?
                     {
                         WebsocketStreamOutcome::Stream(stream) => return Ok(stream),
-                        WebsocketStreamOutcome::FallbackToHttp(reason) => {
-                            self.switch_to_http(otel_manager, reason);
-                            http_reason = reason;
+                        WebsocketStreamOutcome::FallbackToHttp {
+                            cause,
+                            trace_reason,
+                        } => {
+                            self.switch_to_http(otel_manager, cause);
+                            http_reason = trace_reason;
                         }
                     }
                 }

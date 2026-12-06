@@ -1,6 +1,6 @@
 use std::sync::Arc;
-use std::sync::Mutex;
 
+use anyhow::Context;
 use anyhow::Result;
 use codex_core::features::Feature;
 use core_test_support::responses;
@@ -20,6 +20,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio_tungstenite::accept_hdr_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
@@ -250,17 +251,17 @@ async fn websocket_size_fallback(
     let requests = mock.requests();
     assert_eq!(requests.len(), http_posts);
     {
-        let uploads = uploads.lock().unwrap();
+        let uploads = uploads.lock().await;
         assert_eq!(uploads.len(), ws_uploads);
         if matches!(case, WireCase::RejectToolRound) {
             let request = requests[0].body_json();
-            let first_input = uploads[0]["input"].as_array().unwrap();
-            let replay = request["input"].as_array().unwrap();
+            let first_input = uploads[0]["input"].as_array().context("initial WS input")?;
+            let replay = request["input"].as_array().context("HTTP replay input")?;
             assert_eq!(&replay[..first_input.len()], first_input);
             let call = replay
                 .iter()
                 .find(|item| item["type"] == "function_call")
-                .unwrap();
+                .context("replayed function call")?;
             assert_eq!(call["encrypted_content"], "encoded-call");
             assert_eq!(
                 requests[0].function_call_output("tool-call"),
@@ -281,7 +282,7 @@ async fn serve_size_fixture(
         if let WireCase::Advertised(limit) = case {
             response.headers_mut().insert(
                 "x-codex-websocket-max-message-bytes",
-                limit.parse().unwrap(),
+                http::HeaderValue::from_static(limit),
             );
         }
         Ok(response)
@@ -291,7 +292,7 @@ async fn serve_size_fixture(
             .await?;
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let n = {
-            let mut uploads = uploads.lock().unwrap();
+            let mut uploads = uploads.lock().await;
             uploads.push(serde_json::from_str(&text)?);
             uploads.len()
         };

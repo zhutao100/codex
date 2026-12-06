@@ -410,8 +410,11 @@ async fn same_slug_provider_rebind_keeps_the_receipt_without_applying_it(
             let overlay = cfg.model_overlay.as_mut().unwrap();
             overlay.cross_model.effective_context_window_percent = Some(100);
             overlay.cross_model.supports_reasoning_summaries = Some(supports);
-            overlay.cross_model.default_reasoning_level =
-                Some(Some(codex_protocol::openai_models::ReasoningEffort::Low));
+            overlay.cross_model.default_reasoning_level = Some(Some(if supports {
+                codex_protocol::openai_models::ReasoningEffort::High
+            } else {
+                codex_protocol::openai_models::ReasoningEffort::Low
+            }));
             overlay.cross_model.support_verbosity = Some(supports);
             overlay.cross_model.supports_parallel_tool_calls = Some(if supports {
                 original_parallel
@@ -450,7 +453,10 @@ async fn same_slug_provider_rebind_keeps_the_receipt_without_applying_it(
     let captured = capture.requests();
     assert_eq!(captured.len(), 4);
     let full = captured[2].function_call_output("doc");
-    assert_eq!(captured[0].body_json()["reasoning"]["effort"], "low");
+    assert_eq!(
+        captured[0].body_json()["reasoning"],
+        json!({"effort":"high","summary":"auto"})
+    );
     assert_eq!(captured[0].body_json()["text"]["verbosity"], "high");
     assert_eq!(
         captured[0].body_json()["parallel_tool_calls"],
@@ -560,7 +566,7 @@ async fn same_slug_provider_rebind_keeps_the_receipt_without_applying_it(
                 assert_eq!(
                     helper.body_json()["reasoning"],
                     if local {
-                        Value::Null
+                        json!({"effort":"low"})
                     } else {
                         captured[0].body_json()["reasoning"].clone()
                     }
@@ -582,8 +588,9 @@ async fn same_slug_provider_rebind_keeps_the_receipt_without_applying_it(
             }
             let destination = requests.last().context("destination")?.body_json();
             assert_eq!(destination["parallel_tool_calls"], !original_parallel);
-            assert!(
-                destination["reasoning"].is_null() && destination["text"]["verbosity"].is_null()
+            assert_eq!(
+                (&destination["reasoning"], &destination["text"]["verbosity"]),
+                (&json!({"effort":"low"}), &Value::Null)
             );
             let saved = std::fs::read_to_string(&path)?;
             let decision = saved
