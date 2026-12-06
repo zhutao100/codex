@@ -10,7 +10,9 @@ A global overlay patch also applies to bundled models that have no per-model ent
 
 Persist the model and personality opt-out state with catalog-rendered base instructions. Reuse the saved bytes for the same selection; an actual change selects the appropriate catalog text. Explicit configuration and final-instruction overrides retain precedence. Historical text without catalog provenance stays pinned; matching text alone is not proof of origin.
 
-An explicit `model_reasoning_summary` (including `auto` or `none`) wins over the selected model's default. If older metadata has no default, use `auto`. A model that does not support the summary parameter omits it even with an explicit preference. OpenAI models that advertise reasoning effort can still send effort and request encrypted reasoning without visible summaries; other providers retain their legacy reasoning gate.
+An explicit `model_reasoning_summary` (including `auto` or `none`) wins over the selected model's default. A full `UserTurn` without `summary` clears an earlier explicit preference and uses the model default; omission in a partial `OverrideTurnContext` leaves the preference unchanged. If older metadata has no default, use `auto`.
+
+Modern `/models` records omit both summary capability fields when the parameter is supported. An explicit modern value wins; otherwise an explicit legacy `false` stays false. If support is disabled, omit the summary even with an explicit preference. OpenAI models that advertise reasoning effort can still send effort and request encrypted reasoning without visible summaries; other providers retain their legacy reasoning gate. A catalog refresh replaces any cached capability normalized by an older decoder.
 
 On the same [checkpoint route](session-work-notes.md#fit-and-prefix-reuse), helpers restore sampled reasoning effort, summary and verbosity, including omission, across catalog and configuration refreshes. Select these overrides for the authenticated send, not by changing the turn's model capabilities. A rebind, live login change to a different endpoint or missing owner uses the selected model's native controls. Destination work uses its current settings. Independent reviews resolve their own model metadata and inherit the explicit summary preference, not the parent's sampled controls.
 
@@ -27,13 +29,15 @@ Only the selected `openai` provider identity participates in remote discovery; f
 
 Use this same normalized version in the `/models` query, persisted `models_cache.json` and compatibility checks. A mismatched cache is ignored and refreshed normally; no manual migration is needed. Runtime environment changes do not alter a compiled version. TTL and ETag behavior are independent of version normalization.
 
-The disk TTL is five minutes. A changed response ETag triggers refresh; a matching one reads and validates the cache but rewrites its timestamp only after half the TTL. Renewal does not change the server snapshot or extend a different ETag or client version.
+The disk TTL is five minutes. A changed response ETag triggers refresh; a matching one reads and validates the cache but rewrites its timestamp only after half the TTL. Renewal does not change the server snapshot or extend a different ETag or client version. Each WebSocket handshake contributes one hint on its first generation. Later response metadata can announce a new ETag; the old handshake hint is not repeated on subsequent requests.
 
 The direct TUI's worker refreshes immediately, then waits 270 seconds after each refresh. Stopping the worker cancels future refreshes, not publication or persistence of an in-flight fetch. Cache-first lookup and stale compatible lookup on an unknown OpenAI slug remain independent of polling.
 
 ## Refresh procedure
 
 The bundle covers GPT-6.2 Sol and Astra for explicit selection without discovery. It preserves their instruction templates as both template and legacy base, and retains context and reasoning metadata; it does not select code mode, a Lite transport, or unregistered tools. Offline default selection remains GPT-6.1 Sol.
+
+The exact Sol and Astra templates include guidance to batch searches with `functions.exec` and `Promise.allSettled`. This build exposes direct tools, not that JavaScript tool. Offline selection preserves the catalog text and request settings; it does not make every directive in the template actionable.
 
 1. Extract only the `models` array from a server-populated cache into the bundled `{"models": [...]}` object. Leave cache timestamps, ETags and local state out of the catalog.
 2. Project records to the supported schema before bundling. Preserve supported metadata and exact instruction text; inspect structured summaries rather than dumping full prompts. Keep base and template distinct until their consolidation can preserve [overlay fallback](model-overlay.md#effective-instructions) without a parallel compatibility path.
@@ -46,7 +50,8 @@ The bundle covers GPT-6.2 Sol and Astra for explicit selection without discovery
 |---|---|
 |Catalog conversion and one picker default|[Model presets](../../core/src/models_manager/model_presets.rs)|
 |Compile-time version and suffix removal|[Version tests](../../core/src/models_manager/version_tests.rs)|
-|Query/cache version, ETag renewal and reuse|[Cache TTL suite](../../core/tests/suite/models_cache_ttl.rs)|
+|Query/cache version, ETag renewal and summary defaults|[Cache TTL suite](../../core/tests/suite/models_cache_ttl.rs)|
+|ETag refresh, same-socket reuse and reconnect|[Response ETag suite](../../core/tests/suite/models_etag_responses.rs)|
 |Naming selection and private request instructions|[Auto-rename suite](../../core/tests/suite/auto_rename_thread.rs)|
 |Offline profiles, instructions and direct tools|[Remote model suite](../../core/tests/suite/remote_models.rs)|
 |RPC model metadata and pagination|[App-server model list](../../app-server/tests/suite/v2/model_list.rs)|
