@@ -71,7 +71,6 @@ use reqwest::StatusCode;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
-use tokio::sync::oneshot::error::TryRecvError;
 use tokio_tungstenite::tungstenite::Error;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::warn;
@@ -149,11 +148,10 @@ pub struct ModelClient {
 
 /// A turn-scoped streaming session created from a [`ModelClient`].
 ///
-/// The session lazily establishes a Responses WebSocket connection (and reuses it across multiple
-/// requests) and caches per-turn state:
+/// The session lazily acquires a Responses WebSocket, possibly with a completed chain accepted by
+/// the preceding ordinary task. It manages two independent kinds of state:
 ///
-/// - The last request and completed response, so subsequent calls can use the transport's
-///   incremental request form when the input extends the previous request.
+/// - The last request and completed response, so compatible calls can send only the input suffix.
 /// - The `x-codex-turn-state` sticky-routing token, which must be replayed for all requests within
 ///   the same turn.
 ///
@@ -165,11 +163,12 @@ pub struct ModelClientSession {
     pub(crate) cache_operation: CacheOperation,
     pub(crate) cache_attempt: usize,
     provider: ModelProviderInfo,
+    websocket_owner: WebsocketOwner,
     connection: Option<ApiWebSocketConnection>,
     request_auth: Option<SocketAuth>,
     continuation_reset_reason: Option<&'static str>,
     websocket_last_request: Option<ResponseCreateWsRequest>,
-    websocket_last_response_rx: Option<oneshot::Receiver<LastResponse>>,
+    websocket_last_response: Option<WebsocketResponse>,
     /// Turn state for sticky routing.
     ///
     /// This is an `OnceLock` that stores the turn state value received from the server
@@ -187,6 +186,16 @@ pub struct ModelClientSession {
 struct LastResponse {
     response_id: String,
     items_added: Vec<ResponseItem>,
+}
+
+enum WebsocketResponse {
+    Pending(oneshot::Receiver<LastResponse>),
+    Completed(LastResponse),
+}
+
+enum WebsocketOwner {
+    Shared,
+    OneShot { http_fallback: bool },
 }
 
 /// The request projection and its owner are chosen together, after auth resolution.
@@ -249,10 +258,16 @@ impl PreparedResponses {
     }
 }
 
-struct CachedWebsocketConnection {
+pub(crate) struct CachedWebsocketConnection {
     provider: ModelProviderInfo,
     auth: SocketAuth,
     connection: ApiWebSocketConnection,
+    continuation: Option<WebsocketContinuation>,
+}
+
+struct WebsocketContinuation {
+    request: ResponseCreateWsRequest,
+    response: LastResponse,
 }
 
 impl std::fmt::Debug for CachedWebsocketConnection {
@@ -323,20 +338,40 @@ impl ModelClient {
     }
 
     pub(crate) fn mark_cache_trace_compaction(&self) {
+        self.discard_cached_websocket_continuation();
         self.state.cache_trace.installed();
     }
 
     pub fn new_session_with_provider(&self, provider: ModelProviderInfo) -> ModelClientSession {
+        self.new_session_with_websocket_owner(provider, WebsocketOwner::Shared)
+    }
+
+    /// Use the parent's request identity and transport policy, not its connection or fallback slot.
+    pub(crate) fn new_one_shot_session(&self, provider: ModelProviderInfo) -> ModelClientSession {
+        self.new_session_with_websocket_owner(
+            provider,
+            WebsocketOwner::OneShot {
+                http_fallback: false,
+            },
+        )
+    }
+
+    fn new_session_with_websocket_owner(
+        &self,
+        provider: ModelProviderInfo,
+        websocket_owner: WebsocketOwner,
+    ) -> ModelClientSession {
         ModelClientSession {
             client: self.clone(),
             cache_operation: CacheOperation::Other,
             cache_attempt: 1,
             provider,
+            websocket_owner,
             connection: None,
             request_auth: None,
             continuation_reset_reason: None,
             websocket_last_request: None,
-            websocket_last_response_rx: None,
+            websocket_last_response: None,
             turn_state: Arc::new(OnceLock::new()),
         }
     }
@@ -503,7 +538,7 @@ impl ModelClient {
         &self,
         provider: &ModelProviderInfo,
         auth: SocketAuth,
-    ) -> Option<ApiWebSocketConnection> {
+    ) -> Option<CachedWebsocketConnection> {
         let mut cached = self
             .state
             .cached_websocket_connection
@@ -511,33 +546,30 @@ impl ModelClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let connection = cached.take()?;
 
-        if connection.auth != auth {
-            return None;
-        }
-        if connection.provider == *provider {
-            Some(connection.connection)
-        } else {
-            *cached = Some(connection);
-            None
-        }
+        (connection.auth == auth && connection.provider == *provider).then_some(connection)
     }
 
-    fn store_cached_websocket_connection(
-        &self,
-        provider: ModelProviderInfo,
-        auth: SocketAuth,
-        connection: ApiWebSocketConnection,
-    ) {
+    pub(crate) fn store_cached_websocket_connection(&self, connection: CachedWebsocketConnection) {
         let mut cached = self
             .state
             .cached_websocket_connection
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *cached = Some(CachedWebsocketConnection {
-            provider,
-            auth,
-            connection,
-        });
+        if self.state.http_fallback_cause.get().is_none() {
+            *cached = Some(connection);
+        }
+    }
+
+    pub(crate) fn discard_cached_websocket_continuation(&self) {
+        if let Some(cached) = self
+            .state
+            .cached_websocket_connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            cached.continuation = None;
+        }
     }
 
     fn clear_cached_websocket_connection(&self) {
@@ -552,21 +584,18 @@ impl ModelClient {
 impl ModelClientSession {
     pub(crate) fn reset_after_compaction(&mut self) {
         self.continuation_reset_reason.get_or_insert("other");
-        if websocket_response_finished_for_cache(
-            self.websocket_last_request.as_ref(),
-            self.websocket_last_response_rx.as_mut(),
-        ) {
-            self.clear_websocket_continuation();
-        } else {
+        if self.websocket_last_request.is_some() && self.get_last_response().is_none() {
             // Notes capture may have failed before a separate local/legacy
             // compact succeeded. Do not make that unfinished socket cacheable.
             self.drop_websocket_connection();
+        } else {
+            self.clear_websocket_continuation();
         }
     }
 
     pub(crate) fn clear_websocket_continuation(&mut self) {
         self.websocket_last_request = None;
-        self.websocket_last_response_rx = None;
+        self.websocket_last_response = None;
     }
 
     pub(crate) fn drop_websocket_connection(&mut self) {
@@ -589,21 +618,49 @@ impl ModelClientSession {
         self.request_auth = Some(auth);
     }
 
-    fn take_cacheable_connection(&mut self) -> Option<ApiWebSocketConnection> {
-        let response_finished = websocket_response_finished_for_cache(
-            self.websocket_last_request.as_ref(),
-            self.websocket_last_response_rx.as_mut(),
-        );
-        if response_finished {
-            self.clear_websocket_continuation();
-            self.connection.take()
-        } else {
-            None
+    fn take_cacheable_connection(
+        &mut self,
+        retain_chain: bool,
+    ) -> Option<CachedWebsocketConnection> {
+        if self.disable_websockets() || !matches!(self.websocket_owner, WebsocketOwner::Shared) {
+            return None;
         }
+        let connection = self.connection.take()?;
+        let auth = self.request_auth?;
+        let continuation = match self.websocket_last_request.take() {
+            Some(request) => {
+                let response = self.get_last_response()?;
+                (retain_chain && !response.response_id.is_empty())
+                    .then_some(WebsocketContinuation { request, response })
+            }
+            None => None,
+        };
+        Some(CachedWebsocketConnection {
+            provider: self.provider.clone(),
+            auth,
+            connection,
+            continuation,
+        })
+    }
+
+    /// Move the terminal ordinary sample to its task owner, not directly into the shared cache.
+    pub(crate) fn take_completed_ordinary_websocket(
+        &mut self,
+    ) -> Option<CachedWebsocketConnection> {
+        if self.cache_operation != CacheOperation::Work {
+            return None;
+        }
+        self.take_cacheable_connection(true)
     }
 
     fn disable_websockets(&self) -> bool {
         self.client.state.http_fallback_cause.get().is_some()
+            || matches!(
+                self.websocket_owner,
+                WebsocketOwner::OneShot {
+                    http_fallback: true
+                }
+            )
     }
 
     fn responses_websocket_enabled(&self) -> bool {
@@ -791,12 +848,10 @@ impl ModelClientSession {
     }
 
     fn get_last_response(&mut self) -> Option<LastResponse> {
-        self.websocket_last_response_rx
-            .take()
-            .and_then(|mut receiver| match receiver.try_recv() {
-                Ok(last_response) => Some(last_response),
-                Err(TryRecvError::Closed) | Err(TryRecvError::Empty) => None,
-            })
+        match self.websocket_last_response.take()? {
+            WebsocketResponse::Pending(mut receiver) => receiver.try_recv().ok(),
+            WebsocketResponse::Completed(response) => Some(response),
+        }
     }
 
     fn prepare_websocket_request(
@@ -887,11 +942,17 @@ impl ModelClientSession {
         options: &ApiResponsesOptions,
     ) -> std::result::Result<&ApiWebSocketConnection, ApiError> {
         if self.connection.is_none()
-            && let Some(connection) = self
+            && matches!(self.websocket_owner, WebsocketOwner::Shared)
+            && let Some(cached) = self
                 .client
                 .take_cached_websocket_connection(&self.provider, auth)
         {
-            self.connection = Some(connection);
+            self.connection = Some(cached.connection);
+            if let Some(continuation) = cached.continuation {
+                self.websocket_last_request = Some(continuation.request);
+                self.websocket_last_response =
+                    Some(WebsocketResponse::Completed(continuation.response));
+            }
         }
 
         let needs_new = match self.connection.as_ref() {
@@ -1169,7 +1230,7 @@ impl ModelClientSession {
             self.websocket_last_request = Some(last_request);
             let (stream, last_response_rx) =
                 map_response_stream(stream_result, otel_manager.clone(), trace);
-            self.websocket_last_response_rx = Some(last_response_rx);
+            self.websocket_last_response = Some(WebsocketResponse::Pending(last_response_rx));
 
             return Ok(WebsocketStreamOutcome::Stream(prepared.attach(stream)));
         }
@@ -1286,9 +1347,16 @@ impl ModelClientSession {
     }
 
     fn switch_to_http(&mut self, otel_manager: &OtelManager, cause: &'static str) -> bool {
-        let websocket_enabled = self.responses_websocket_enabled();
-        let activated =
-            websocket_enabled && self.client.state.http_fallback_cause.set(cause).is_ok();
+        if !self.responses_websocket_enabled() || self.disable_websockets() {
+            return false;
+        }
+        let activated = match &mut self.websocket_owner {
+            WebsocketOwner::Shared => self.client.state.http_fallback_cause.set(cause).is_ok(),
+            WebsocketOwner::OneShot { http_fallback } => {
+                *http_fallback = true;
+                true
+            }
+        };
         if activated {
             warn!("falling back to HTTP");
             otel_manager.counter(
@@ -1297,7 +1365,9 @@ impl ModelClientSession {
                 &[("from_wire_api", "responses_websocket")],
             );
 
-            self.client.clear_cached_websocket_connection();
+            if matches!(self.websocket_owner, WebsocketOwner::Shared) {
+                self.client.clear_cached_websocket_connection();
+            }
             self.drop_websocket_connection();
         }
         activated
@@ -1306,19 +1376,9 @@ impl ModelClientSession {
 
 impl Drop for ModelClientSession {
     fn drop(&mut self) {
-        if self.disable_websockets() {
-            return;
+        if let Some(connection) = self.take_cacheable_connection(false) {
+            self.client.store_cached_websocket_connection(connection);
         }
-
-        let Some(auth) = self.request_auth else {
-            return;
-        };
-        let Some(connection) = self.take_cacheable_connection() else {
-            return;
-        };
-
-        self.client
-            .store_cached_websocket_connection(self.provider.clone(), auth, connection);
     }
 }
 
@@ -1333,19 +1393,6 @@ fn project_provider_input<'a>(
         }
     }
     input
-}
-
-fn websocket_response_finished_for_cache(
-    last_request: Option<&ResponseCreateWsRequest>,
-    last_response_rx: Option<&mut oneshot::Receiver<LastResponse>>,
-) -> bool {
-    match last_response_rx {
-        Some(receiver) => match receiver.try_recv() {
-            Ok(_) => true,
-            Err(TryRecvError::Empty | TryRecvError::Closed) => false,
-        },
-        None => last_request.is_none(),
-    }
 }
 
 // Continuation diagnostics use bounded labels, never request contents or identifiers.
@@ -1867,80 +1914,46 @@ mod tests {
         );
     }
 
-    #[test]
-    fn websocket_response_finished_for_cache_tracks_receiver_state() {
-        assert!(websocket_response_finished_for_cache(None, None));
-
-        let request = ws_request(Vec::new());
-        assert!(!websocket_response_finished_for_cache(Some(&request), None));
-
-        let (completed_tx, mut completed_rx) = oneshot::channel();
-        completed_tx
-            .send(LastResponse {
-                response_id: "resp-1".to_string(),
-                items_added: Vec::new(),
-            })
-            .expect("send completed response");
-        assert!(websocket_response_finished_for_cache(
-            Some(&request),
-            Some(&mut completed_rx)
-        ));
-
-        let (_pending_tx, mut pending_rx) = oneshot::channel();
-        assert!(!websocket_response_finished_for_cache(
-            Some(&request),
-            Some(&mut pending_rx)
-        ));
-
-        let (closed_tx, mut closed_rx) = oneshot::channel::<LastResponse>();
-        drop(closed_tx);
-        assert!(!websocket_response_finished_for_cache(
-            Some(&request),
-            Some(&mut closed_rx)
-        ));
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cached_websocket_connection_is_scoped_by_provider_and_auth_mode() {
         skip_if_no_network_unless_localhost!();
 
-        let server = start_websocket_server(vec![Vec::new()]).await;
+        let server = start_websocket_server(vec![Vec::new(), Vec::new()]).await;
         let provider = test_websocket_provider(&server);
         let client = test_model_client(provider.clone());
-        let connection = connect_test_websocket(&provider).await;
-
-        client.store_cached_websocket_connection(
-            provider.clone(),
-            CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey)),
-            connection,
-        );
-
         let mut other_provider = provider.clone();
         other_provider.name = "other-provider".to_string();
-        assert!(
-            client
-                .take_cached_websocket_connection(
-                    &other_provider,
-                    CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey))
-                )
-                .is_none()
-        );
-        assert!(
-            client
-                .take_cached_websocket_connection(
-                    &provider,
-                    CoreAuthProvider::default().socket_auth(Some(AuthMode::Chatgpt))
-                )
-                .is_none()
-        );
-        assert!(
-            client
-                .take_cached_websocket_connection(
-                    &provider,
-                    CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey))
-                )
-                .is_none()
-        );
+        let owner = CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey));
+        for (other, other_auth) in [
+            (&other_provider, owner),
+            (
+                &provider,
+                CoreAuthProvider::default().socket_auth(Some(AuthMode::Chatgpt)),
+            ),
+        ] {
+            client.store_cached_websocket_connection(CachedWebsocketConnection {
+                provider: provider.clone(),
+                auth: owner,
+                connection: connect_test_websocket(&provider).await,
+                continuation: Some(WebsocketContinuation {
+                    request: ws_request(Vec::new()),
+                    response: LastResponse {
+                        response_id: "prior".into(),
+                        items_added: vec![],
+                    },
+                }),
+            });
+            assert!(
+                client
+                    .take_cached_websocket_connection(other, other_auth)
+                    .is_none()
+            );
+            assert!(
+                client
+                    .take_cached_websocket_connection(&provider, owner)
+                    .is_none()
+            );
+        }
 
         server.shutdown().await;
     }
@@ -1954,11 +1967,12 @@ mod tests {
         let client = test_model_client(provider.clone());
         let connection = connect_test_websocket(&provider).await;
 
-        client.store_cached_websocket_connection(
-            provider.clone(),
-            CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey)),
+        client.store_cached_websocket_connection(CachedWebsocketConnection {
+            provider: provider.clone(),
+            auth: CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey)),
             connection,
-        );
+            continuation: None,
+        });
         let mut session = client.new_session();
         assert!(session.try_switch_fallback_transport(
             &test_otel_manager(),
@@ -1993,7 +2007,7 @@ mod tests {
                 Some(CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey)));
             session.websocket_last_request = Some(ws_request(vec![user_message_item("hello")]));
             let (_pending_tx, pending_rx) = oneshot::channel();
-            session.websocket_last_response_rx = Some(pending_rx);
+            session.websocket_last_response = Some(WebsocketResponse::Pending(pending_rx));
 
             session.clear_websocket_continuation();
         }
@@ -2033,7 +2047,7 @@ mod tests {
                         })
                         .unwrap();
                 }
-                session.websocket_last_response_rx = Some(receiver);
+                session.websocket_last_response = Some(WebsocketResponse::Pending(receiver));
                 session.reset_after_compaction();
             }
             assert_eq!(

@@ -1048,9 +1048,9 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         final_agent_message: Option<&str>,
-    ) {
+    ) -> bool {
         let Some(text) = final_agent_message.filter(|text| !text.trim().is_empty()) else {
-            return;
+            return false;
         };
         let reserve_automatic = turn_context
             .features
@@ -1059,10 +1059,11 @@ impl Session {
             && self.active_turn.lock().await.is_none();
         let _guard = self.completion_review_installation.lock().await;
         let mut state = self.state.lock().await;
-        if !state.session_configuration.tracks_completion_review()
-            || state.completion_review.main_task_id.as_deref() != Some(&turn_context.sub_id)
-        {
-            return;
+        if !state.session_configuration.tracks_completion_review() {
+            return true;
+        }
+        if state.completion_review.main_task_id.as_deref() != Some(&turn_context.sub_id) {
+            return false;
         }
         state.completion_review.capture(
             turn_context.sub_id.clone(),
@@ -1073,7 +1074,7 @@ impl Session {
             let _ = state.completion_review.begin_review(true);
         }
         drop(state);
-        self.persist_completion_review_locked().await;
+        self.persist_completion_review_locked().await
     }
 
     #[cfg(test)]

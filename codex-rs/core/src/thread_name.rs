@@ -179,10 +179,7 @@ async fn stream_thread_name(
     let (_, provider) = turn_context
         .config
         .resolve_model_provider_for_model(&model_info.slug)?;
-    let mut client_session = session
-        .services
-        .model_client
-        .new_session_with_provider(provider);
+    let mut client_session = session.services.model_client.new_one_shot_session(provider);
     let mut stream = client_session
         .stream(
             &prompt,

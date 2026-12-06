@@ -861,7 +861,7 @@ impl Session {
     }
 
     /// Ensure all rollout writes are durably flushed.
-    pub(crate) async fn flush_rollout(&self) {
+    pub(crate) async fn flush_rollout(&self) -> bool {
         let recorder = {
             let guard = self.services.rollout.lock().await;
             guard.clone()
@@ -870,7 +870,9 @@ impl Session {
             && let Err(e) = rec.flush().await
         {
             warn!("failed to flush rollout recorder: {e}");
+            return false;
         }
+        true
     }
 
     pub(crate) async fn flush_job_ledger(&self) -> bool {

@@ -37,7 +37,7 @@ Scope bounds are deliberate: accepting queued input does not revoke the outgoing
 
 ## Regression entry points
 
-- [WebSocket integration](../../../core/tests/suite/client_websockets.rs): `responses_websocket_completion_review_followup_uses_incremental_create` exercises main work, an independent reviewer and repeated tool rounds; it checks a full first follow-up followed by incremental requests containing only new tool results.
+- [WebSocket integration](../../../core/tests/suite/client_websockets.rs): `responses_websocket_completion_review_followup_uses_incremental_create` checks an advisory and frame as the first repair suffix, repeated tool-result suffixes, and full replay without the former frame when a new user scope is consumed.
 - [HTTP integration](../../../core/tests/suite/completion_review.rs): full input prefixes across budget crossings and oversized advisories/candidates; ordered tools across review, notes and recovered compaction with a skill/connector collision and an explicit app selection.
 - [Session tests](../../../core/src/session/completion_review_tests.rs): advisory, steering without a handoff, encrypted compaction with notes, assistant-only input and empty input.
 

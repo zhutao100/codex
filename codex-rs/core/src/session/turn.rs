@@ -534,6 +534,11 @@ async fn run_turn_inner(
     let turn_state = sess.turn_state_for_sub_id(&turn_context.sub_id).await;
     let mut recovery_revisions = sess.completion_review_input_recovery_revisions().await;
     if let Some(checkpoint) = continuation.as_ref() {
+        if checkpoint.source != TurnContinuationSource::PostTurnCompletionReview {
+            sess.services
+                .model_client
+                .discard_cached_websocket_continuation();
+        }
         let remove_interrupted_abort = checkpoint.source == TurnContinuationSource::Interrupted;
         sess.prepare_history_for_continuation(remove_interrupted_abort)
             .await;
@@ -1196,6 +1201,13 @@ async fn run_turn_inner(
                             },
                         })
                         .await;
+                    if last_agent_message.is_some()
+                        && !cancellation_token.is_cancelled()
+                        && let Some(turn_state) = turn_state.as_ref()
+                    {
+                        turn_state.lock().await.completed_websocket =
+                            client_session.take_completed_ordinary_websocket();
+                    }
                     break;
                 }
                 let pressure = ordinary_pressure(

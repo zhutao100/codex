@@ -636,7 +636,7 @@ async fn responses_websocket_forwards_turn_state_from_response_metadata() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_websocket_reuses_completed_connection_across_turns() {
+async fn responses_websocket_reuses_completed_chain_across_turns() {
     skip_if_no_network_unless_localhost!();
 
     let server = start_websocket_server(vec![vec![
@@ -646,7 +646,13 @@ async fn responses_websocket_reuses_completed_connection_across_turns() {
             ev_assistant_message("msg-1", "first done"),
             ev_completed("resp-1"),
         ],
-        vec![ev_response_created("resp-2"), ev_completed("resp-2")],
+        vec![
+            ev_turn_state_metadata("x-codex-turn-state", json!("state-b")),
+            ev_response_created("resp-2"),
+            ev_assistant_message("msg-2", "second done"),
+            ev_completed("resp-2"),
+        ],
+        vec![ev_response_created("resp-3"), ev_completed("resp-3")],
     ]])
     .await;
 
@@ -662,30 +668,71 @@ async fn responses_websocket_reuses_completed_connection_across_turns() {
     test.submit_turn("second turn")
         .await
         .expect("second turn should complete");
+    test.submit_turn("third turn")
+        .await
+        .expect("third turn should complete");
 
+    assert_eq!(server.handshakes().len(), 1);
+    let connection = server.single_connection();
+    assert_eq!(connection.len(), 3);
+    assert_eq!(connection[0].body_json().get("previous_response_id"), None);
+    for (index, prior, text) in [(1, "resp-1", "second turn"), (2, "resp-2", "third turn")] {
+        let request = connection[index].body_json();
+        assert_eq!(request["previous_response_id"], prior);
+        assert_eq!(request["input"], json!([message_item(text)]));
+        assert_eq!(
+            request["client_metadata"].get(X_CODEX_TURN_STATE_HEADER),
+            None
+        );
+    }
+
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_websocket_replays_full_history_when_cross_turn_response_is_missing() {
+    skip_if_no_network_unless_localhost!();
+
+    let mut answer = ev_assistant_message("msg-1", "first done");
+    answer["item"]["encrypted_content"] = json!("opaque");
+    let server = start_websocket_server(vec![
+        vec![
+            vec![ev_response_created("prior"), answer, ev_completed("prior")],
+            vec![json!({
+                "type": "error", "status": 400,
+                "error": {"code": "previous_response_not_found"}
+            })],
+        ],
+        vec![vec![ev_response_created("fresh"), ev_completed("fresh")]],
+    ])
+    .await;
+    let mut builder = test_codex().with_config(|config| {
+        config.features.enable(Feature::OutputTokenReplay);
+        config.model_provider.stream_max_retries = Some(1);
+    });
+    let test = builder.build_with_websocket_server(&server).await.unwrap();
+    test.submit_turn("first").await.unwrap();
+    test.submit_turn("second").await.unwrap();
+
+    assert_eq!(server.handshakes().len(), 2);
     let connections = server.connections();
-    assert_eq!(connections.len(), 1);
-    let connection = connections.first().expect("missing connection");
-    assert_eq!(connection.len(), 2);
-
-    let first = connection
-        .first()
-        .expect("missing first request")
-        .body_json();
-    let second = connection
-        .get(1)
-        .expect("missing second request")
-        .body_json();
-
-    assert_eq!(first["type"].as_str(), Some("response.create"));
-    assert_eq!(first.get("previous_response_id"), None);
-    assert_eq!(second["type"].as_str(), Some("response.create"));
-    assert_eq!(second.get("previous_response_id"), None);
+    assert_eq!(connections.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
     assert_eq!(
-        second
-            .get("client_metadata")
-            .and_then(|metadata| metadata.get(X_CODEX_TURN_STATE_HEADER)),
-        None
+        connections[0][1].body_json()["previous_response_id"],
+        "prior"
+    );
+    let retry = connections[1][0].body_json();
+    assert_eq!(retry.get("previous_response_id"), None);
+    let input = retry["input"].as_array().unwrap();
+    assert_eq!(input.last().unwrap(), &json!(message_item("second")));
+    assert!(
+        input
+            .iter()
+            .any(|item| item["encrypted_content"] == "opaque")
+    );
+    assert_eq!(
+        &input[..input.len() - 2],
+        connections[0][0].body_json()["input"].as_array().unwrap(),
     );
 
     server.shutdown().await;
@@ -719,6 +766,7 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
                 ev_assistant_message("replacement-answer", "Complete verified replacement."),
                 ev_completed("replacement"),
             ],
+            vec![ev_response_created("new-scope"), ev_completed("new-scope")],
         ],
         vec![vec![
             ev_response_created("review"),
@@ -753,17 +801,19 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
         _ => false,
     })
     .await;
+    test.submit_turn("A new user scope.").await.unwrap();
 
     let connections = server.connections();
     assert_eq!(
         connections.iter().map(Vec::len).collect::<Vec<_>>(),
-        vec![4, 1]
+        vec![5, 1]
     );
     let initial = connections[0][0].body_json();
     let followup = connections[0][1].body_json();
-    assert_eq!(followup.get("previous_response_id"), None);
+    assert_eq!(followup["previous_response_id"], "initial");
     assert_eq!(followup["prompt_cache_key"], initial["prompt_cache_key"]);
     let input = followup["input"].as_array().unwrap();
+    assert_eq!(input.len(), 2, "only the advisory and its frame are new");
     let frames = input
         .iter()
         .filter(|item| {
@@ -792,6 +842,18 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
             }])
         );
     }
+    let new_scope = connections[0][4].body_json();
+    assert_eq!(new_scope.get("previous_response_id"), None);
+    let items = new_scope["input"].as_array().unwrap();
+    assert_eq!(
+        items.last(),
+        Some(&json!(message_item("A new user scope.")))
+    );
+    assert!(items.iter().all(|item| {
+        !item["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("<completed_turn_review_context>"))
+    }));
     test.codex.submit(Op::Shutdown).await.unwrap();
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::ShutdownComplete)

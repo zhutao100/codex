@@ -263,12 +263,17 @@ impl Session {
                             task_cancellation_token.child_token(),
                         )
                         .await;
-                    session_ctx.clone_session().flush_rollout().await;
+                    let rollout_flushed = session_ctx.clone_session().flush_rollout().await;
                     if !task_cancellation_token.is_cancelled() {
                         // Emit completion uniformly from spawn site so all tasks share the same lifecycle.
                         let sess = session_ctx.clone_session();
-                        sess.on_task_finished(ctx_for_finish, last_agent_message, task_kind)
-                            .await;
+                        sess.on_task_finished(
+                            ctx_for_finish,
+                            last_agent_message,
+                            task_kind,
+                            rollout_flushed,
+                        )
+                        .await;
                     }
                     done_clone.notify_waiters();
                 }
@@ -395,10 +400,12 @@ impl Session {
         turn_context: Arc<TurnContext>,
         last_agent_message: Option<String>,
         task_kind: TaskKind,
+        rollout_flushed: bool,
     ) {
         let _lifecycle = self.task_lifecycle.lock().await;
         let mut active = self.active_turn.lock().await;
         let mut pending_input = Vec::<TurnInput>::new();
+        let mut completed_websocket = None;
         let mut should_close_processes = false;
         let Some(at) = active.as_mut() else {
             return;
@@ -410,6 +417,7 @@ impl Session {
         if at.tasks.is_empty() {
             let mut ts = at.turn_state.lock().await;
             pending_input = ts.take_pending_input();
+            completed_websocket = ts.completed_websocket.take();
             should_close_processes = true;
         }
         if should_close_processes {
@@ -482,11 +490,21 @@ impl Session {
             .await;
         }
         if task_kind == TaskKind::Regular {
-            self.capture_completed_regular_turn_for_review(
-                turn_context.as_ref(),
-                last_agent_message.as_deref(),
-            )
-            .await;
+            let accepted = self
+                .capture_completed_regular_turn_for_review(
+                    turn_context.as_ref(),
+                    last_agent_message.as_deref(),
+                )
+                .await;
+            if accepted
+                && rollout_flushed
+                && !has_leftover_input
+                && let Some(connection) = completed_websocket
+            {
+                self.services
+                    .model_client
+                    .store_cached_websocket_connection(connection);
+            }
         }
         // Reserve before the terminal event, dispatch afterwards: history keeps its
         // ordering, but review preparation never depends on the delegate's turn ID.

@@ -3157,7 +3157,7 @@ async fn task_finish_persists_leftover_pending_input() {
     .await
     .expect("inject pending input into active turn");
 
-    sess.on_task_finished(Arc::clone(&tc), None, TaskKind::Regular)
+    sess.on_task_finished(Arc::clone(&tc), None, TaskKind::Regular, true)
         .await;
 
     let history = sess.clone_history().await;
@@ -3208,7 +3208,7 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
     .await
     .expect("regular task should accept steer input");
 
-    sess.on_task_finished(Arc::clone(&tc), None, TaskKind::Regular)
+    sess.on_task_finished(Arc::clone(&tc), None, TaskKind::Regular, true)
         .await;
 
     let mut events = Vec::new();
