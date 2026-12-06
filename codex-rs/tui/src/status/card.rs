@@ -164,8 +164,12 @@ impl StatusOutputSnapshot {
                 .or(config.model_reasoning_effort)
                 .unwrap_or(ReasoningEffort::None)
         });
-        let reasoning_summaries = (config.model_provider.wire_api == WireApi::Responses)
-            .then(|| config.model_reasoning_summary.to_string());
+        let reasoning_summaries =
+            (config.model_provider.wire_api == WireApi::Responses).then(|| {
+                config
+                    .model_reasoning_summary
+                    .map_or_else(|| "default".to_owned(), |summary| summary.to_string())
+            });
 
         Self {
             model_name: model_name.to_string(),

@@ -4,6 +4,7 @@ use chrono::Utc;
 use codex_core::CodexAuth;
 use codex_core::features::Feature;
 use codex_core::models_manager::manager::RefreshStrategy;
+use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelVisibility;
@@ -32,6 +33,90 @@ const REMOTE_MODEL: &str = "codex-test-ttl";
 const VERSIONED_MODEL: &str = "codex-test-versioned";
 const MISSING_VERSION_MODEL: &str = "codex-test-missing-version";
 const DIFFERENT_VERSION_MODEL: &str = "codex-test-different-version";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_resolves_model_reasoning_summary_without_dropping_effort() -> Result<()> {
+    core_test_support::skip_if_no_network_unless_localhost!(Ok(()));
+
+    let server = MockServer::start().await;
+    let mut model = test_remote_model(REMOTE_MODEL, 1);
+    model.supports_reasoning_summary_parameter = Some(true);
+    model.default_reasoning_summary = ReasoningSummary::Concise;
+    responses::mount_models_once(
+        &server,
+        ModelsResponse {
+            models: vec![model.clone()],
+        },
+    )
+    .await;
+    let mut test = test_codex()
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_config(|config| config.model = Some(REMOTE_MODEL.to_owned()))
+        .build(&server)
+        .await?;
+
+    let mut body = None;
+    for (case, summary, supported, expected) in [
+        (
+            "initial",
+            None,
+            true,
+            json!({"effort":"medium","summary":"concise"}),
+        ),
+        ("refreshed", None, true, json!({"effort":"medium"})),
+        (
+            "explicit",
+            Some(ReasoningSummary::Auto),
+            true,
+            json!({"effort":"medium","summary":"auto"}),
+        ),
+        (
+            "unsupported",
+            Some(ReasoningSummary::Detailed),
+            false,
+            json!({"effort":"medium"}),
+        ),
+    ] {
+        if matches!(case, "refreshed" | "unsupported") {
+            model.default_reasoning_summary = ReasoningSummary::None;
+            model.supports_reasoning_summary_parameter = Some(supported);
+            let discovery = responses::mount_models_once(
+                &server,
+                ModelsResponse {
+                    models: vec![model.clone()],
+                },
+            )
+            .await;
+            test.thread_manager
+                .list_models(&test.config, RefreshStrategy::Online)
+                .await;
+            assert_eq!(discovery.requests().len(), 1);
+        }
+        let sample = responses::mount_sse_once(
+            &server,
+            sse(vec![
+                ev_response_created(case),
+                ev_assistant_message(case, "done"),
+                ev_completed(case),
+            ]),
+        )
+        .await;
+        test.config.model_reasoning_summary = summary;
+        test.submit_turn(case).await?;
+        let request = sample.single_request().body_json();
+        assert_eq!(request["reasoning"], expected, "{case}");
+        assert_eq!(request["include"], json!(["reasoning.encrypted_content"]));
+        if let Some(first) = &body {
+            assert_eq!(
+                responses::base_instructions_text(first),
+                responses::base_instructions_text(&request)
+            );
+        } else {
+            body = Some(request);
+        }
+    }
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renews_cache_ttl_on_matching_models_etag_only_after_half_ttl() -> Result<()> {
@@ -357,6 +442,8 @@ fn test_remote_model(slug: &str, priority: i32) -> ModelInfo {
         base_instructions: "base instructions".to_string(),
         model_messages: None,
         supports_reasoning_summaries: false,
+        supports_reasoning_summary_parameter: None,
+        default_reasoning_summary: Default::default(),
         support_verbosity: false,
         default_verbosity: None,
         apply_patch_tool_type: None,

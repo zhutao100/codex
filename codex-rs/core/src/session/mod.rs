@@ -507,6 +507,9 @@ impl Codex {
         let session = Session::new(
             session_configuration,
             config.clone(),
+            config
+                .model_reasoning_summary
+                .unwrap_or(model_info.default_reasoning_summary),
             auth_manager.clone(),
             models_manager.clone(),
             exec_policy,

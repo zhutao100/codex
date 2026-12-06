@@ -30,6 +30,8 @@ fn preset_to_info(preset: &ModelPreset, priority: i32) -> ModelInfo {
         base_instructions: "base instructions".to_string(),
         model_messages: None,
         supports_reasoning_summaries: false,
+        supports_reasoning_summary_parameter: None,
+        default_reasoning_summary: Default::default(),
         support_verbosity: false,
         default_verbosity: None,
         apply_patch_tool_type: None,

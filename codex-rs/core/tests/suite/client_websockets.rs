@@ -64,7 +64,7 @@ struct WebsocketTestHarness {
     client: ModelClient,
     model_info: ModelInfo,
     effort: Option<ReasoningEffortConfig>,
-    summary: ReasoningSummary,
+    summary: Option<ReasoningSummary>,
     otel_manager: OtelManager,
 }
 
@@ -1573,7 +1573,7 @@ async fn websocket_harness_with_auth(
     )
     .with_metrics(metrics);
     let effort = None;
-    let summary = ReasoningSummary::Auto;
+    let summary = Some(ReasoningSummary::Auto);
     let client = ModelClient::new(
         request_auth,
         conversation_id,

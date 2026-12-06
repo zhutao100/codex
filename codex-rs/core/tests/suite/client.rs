@@ -942,7 +942,7 @@ async fn configured_reasoning_summary_is_sent() -> anyhow::Result<()> {
     .await;
     let TestCodex { codex, .. } = test_codex()
         .with_config(|config| {
-            config.model_reasoning_summary = ReasoningSummary::Concise;
+            config.model_reasoning_summary = Some(ReasoningSummary::Concise);
         })
         .build(&server)
         .await?;
@@ -986,7 +986,7 @@ async fn reasoning_summary_is_omitted_when_disabled() -> anyhow::Result<()> {
     .await;
     let TestCodex { codex, .. } = test_codex()
         .with_config(|config| {
-            config.model_reasoning_summary = ReasoningSummary::None;
+            config.model_reasoning_summary = Some(ReasoningSummary::None);
         })
         .build(&server)
         .await?;

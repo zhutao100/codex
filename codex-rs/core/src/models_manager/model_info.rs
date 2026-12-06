@@ -19,7 +19,7 @@ pub(crate) const CONTEXT_WINDOW_164K: i64 = 163_840;
 
 pub(crate) fn with_config_overrides(mut model: ModelInfo, config: &Config) -> ModelInfo {
     if let Some(supports_reasoning_summaries) = config.model_supports_reasoning_summaries {
-        model.supports_reasoning_summaries = supports_reasoning_summaries;
+        model.override_reasoning_summary_support(supports_reasoning_summaries);
     }
     if let Some(context_window) = config.model_context_window {
         model.context_window = Some(
@@ -75,6 +75,8 @@ pub(crate) fn model_info_from_slug(slug: &str) -> ModelInfo {
         base_instructions: OTHERS_INSTRUCTIONS.to_string(),
         model_messages: None,
         supports_reasoning_summaries: true,
+        supports_reasoning_summary_parameter: None,
+        default_reasoning_summary: Default::default(),
         support_verbosity: true,
         default_verbosity: Some(Verbosity::Low),
         apply_patch_tool_type: Some(ApplyPatchToolType::Freeform),

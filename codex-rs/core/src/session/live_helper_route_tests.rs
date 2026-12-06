@@ -537,7 +537,12 @@ async fn live_login_between_notes_and_compact(
     context.model_info.context_window = Some(32_000);
     context.model_info.auto_compact_token_limit = Some(27_000);
     context.model_info.effective_context_window_percent = 100;
-    context.model_info.supports_reasoning_summaries = false;
+    context.model_info.override_reasoning_summary_support(true);
+    context.model_info.default_reasoning_level =
+        Some(codex_protocol::openai_models::ReasoningEffort::Medium);
+    context.model_info.default_reasoning_summary =
+        codex_protocol::config_types::ReasoningSummary::Detailed;
+    context.reasoning_summary = None;
     context.model_info.supports_parallel_tool_calls = true;
     context.verbosity = SampledVerbosity::Omitted;
     context.sampled_controls = Some(SampledControls {
@@ -546,9 +551,10 @@ async fn live_login_between_notes_and_compact(
             context.current_endpoint().as_deref(),
         )
         .unwrap(),
-        reasoning: SampledReasoning::Enabled(Some(
-            codex_protocol::openai_models::ReasoningEffort::Low,
-        )),
+        reasoning: SampledReasoning::Resolved {
+            effort: Some(codex_protocol::openai_models::ReasoningEffort::Low),
+            summary: None,
+        },
         verbosity: SampledVerbosity::Level(Verbosity::High),
         parallel_tool_calls: Some(false),
     });
@@ -727,11 +733,11 @@ async fn live_login_between_notes_and_compact(
         local_over != compact_on_api
     );
     assert_eq!(
-        body["reasoning"]["effort"],
+        body["reasoning"],
         if compact_on_api {
-            serde_json::Value::Null
+            json!({"effort":"medium","summary":"detailed"})
         } else {
-            json!("low")
+            json!({"effort":"low"})
         }
     );
     assert_eq!(

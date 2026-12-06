@@ -1,7 +1,9 @@
 use crate::client_common::tools::ToolSpec;
 use crate::config::types::Personality;
 use crate::error::Result;
+use codex_api::common::Reasoning;
 pub use codex_api::common::ResponseEvent;
+use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::Verbosity;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::FunctionCallOutputBody;
@@ -156,7 +158,12 @@ pub(crate) fn reasoning_effort_for_request(effort: ReasoningEffort) -> Reasoning
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SampledReasoning {
     Disabled,
+    /// Existing receipts stored the summary in regular-task settings instead.
     Enabled(Option<ReasoningEffort>),
+    Resolved {
+        effort: Option<ReasoningEffort>,
+        summary: Option<ReasoningSummary>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -202,15 +209,47 @@ impl SampledVerbosity {
 }
 
 impl SampledReasoning {
-    pub(crate) fn for_request(model: &ModelInfo, effort: Option<ReasoningEffort>) -> Self {
-        if model.supports_reasoning_summaries {
-            Self::Enabled(
-                effort
-                    .or(model.default_reasoning_level)
-                    .map(reasoning_effort_for_request),
-            )
-        } else {
-            Self::Disabled
+    pub(crate) fn for_request(
+        model: &ModelInfo,
+        effort: Option<ReasoningEffort>,
+        summary: Option<ReasoningSummary>,
+        openai: bool,
+    ) -> Self {
+        let supports_summary = model.reasoning_summary_parameter_supported();
+        // Other providers retain the legacy reasoning gate. OpenAI catalog metadata
+        // can advertise effort even when the summary parameter is not supported.
+        if !(model.supports_reasoning_summaries
+            || openai
+                && (supports_summary
+                    || model.default_reasoning_level.is_some()
+                    || !model.supported_reasoning_levels.is_empty()))
+        {
+            return Self::Disabled;
+        }
+
+        let summary = summary.unwrap_or(model.default_reasoning_summary);
+        Self::Resolved {
+            effort: effort
+                .or(model.default_reasoning_level)
+                .map(reasoning_effort_for_request),
+            summary: (supports_summary && summary != ReasoningSummary::None).then_some(summary),
+        }
+    }
+
+    pub(crate) fn into_request(
+        self,
+        legacy_summary: Option<ReasoningSummary>,
+    ) -> Option<Reasoning> {
+        match self {
+            Self::Disabled => None,
+            Self::Enabled(effort) => {
+                let summary = legacy_summary.unwrap_or_default();
+                Some(Reasoning {
+                    effort,
+                    summary: (summary != ReasoningSummary::None).then_some(summary),
+                })
+            }
+            Self::Resolved { effort, summary } => Some(Reasoning { effort, summary }),
         }
     }
 }
@@ -469,6 +508,7 @@ mod tests {
     use codex_api::common::OpenAiVerbosity;
     use codex_api::common::TextControls;
     use codex_api::create_text_param_for_request;
+    use codex_protocol::config_types::ReasoningSummary;
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -476,6 +516,12 @@ mod tests {
         let original = serde_json::json!({"route":{"provider":"sample","endpoint_sha256":"A"}, "reasoning":"disabled", "verbosity":"omitted"});
         let controls: SampledControls = serde_json::from_value(original.clone())?;
         assert_eq!(serde_json::to_value(&controls)?, original);
+        assert_eq!(
+            controls
+                .reasoning
+                .into_request(Some(ReasoningSummary::Detailed)),
+            None
+        );
         assert_eq!(
             [false, true].map(|allowed| super::Prompt {
                 sampled_controls: Some(controls.clone()),

@@ -220,7 +220,7 @@ async fn resume_switches_models_preserves_base_instructions() -> Result<()> {
                 sandbox_policy: codex_core::protocol::SandboxPolicy::new_read_only_policy(),
                 model: "gpt-5.2-codex".into(),
                 effort: None,
-                summary: codex_protocol::config_types::ReasoningSummary::Auto,
+                summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
                 collaboration_mode: None,
                 personality: Some(personality),
                 service_tier: None,

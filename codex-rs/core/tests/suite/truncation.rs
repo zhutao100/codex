@@ -548,7 +548,7 @@ async fn mcp_image_output_preserves_image_and_no_text_summary() -> Result<()> {
             sandbox_policy: SandboxPolicy::new_read_only_policy(),
             model: session_model,
             effort: None,
-            summary: ReasoningSummary::Auto,
+            summary: Some(ReasoningSummary::Auto),
             collaboration_mode: None,
             personality: None,
             service_tier: None,

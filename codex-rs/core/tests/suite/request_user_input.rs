@@ -342,7 +342,7 @@ async fn request_user_input_round_trip_for_mode(mode: ModeKind) -> anyhow::Resul
             sandbox_policy: SandboxPolicy::DangerFullAccess,
             model: session_model,
             effort: None,
-            summary: ReasoningSummary::Auto,
+            summary: Some(ReasoningSummary::Auto),
             collaboration_mode: Some(CollaborationMode {
                 mode,
                 settings: Settings {
@@ -470,7 +470,7 @@ async fn assert_request_user_input_rejected(wire_mode: &str) -> anyhow::Result<(
             sandbox_policy: SandboxPolicy::DangerFullAccess,
             model: session_model,
             effort: None,
-            summary: ReasoningSummary::Auto,
+            summary: Some(ReasoningSummary::Auto),
             collaboration_mode: Some(collaboration_mode),
             personality: None,
             service_tier: None,

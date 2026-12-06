@@ -101,7 +101,7 @@ pub(super) async fn submission_loop(
                         sandbox_policy,
                         windows_sandbox_level,
                         collaboration_mode: Some(collaboration_mode),
-                        reasoning_summary: summary,
+                        reasoning_summary: summary.map(Some),
                         personality: personality.map(Some),
                         service_tier: service_tier.map(Some),
                         ..Default::default()
@@ -548,7 +548,7 @@ pub async fn user_input_or_turn(sess: &Arc<Session>, sub_id: String, op: Op) {
                     sandbox_policy: Some(sandbox_policy),
                     windows_sandbox_level: None,
                     collaboration_mode: Some(collaboration_mode),
-                    reasoning_summary: Some(summary),
+                    reasoning_summary: summary.map(Some),
                     final_output_json_schema: Some(final_output_json_schema),
                     personality: personality.map(Some),
                     service_tier: service_tier.map(Some),

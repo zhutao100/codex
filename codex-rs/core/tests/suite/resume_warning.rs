@@ -31,7 +31,7 @@ fn resume_history(
         personality: None,
         collaboration_mode: None,
         effort: config.model_reasoning_effort,
-        summary: config.model_reasoning_summary,
+        summary: config.model_reasoning_summary.unwrap_or_default(),
         user_instructions: None,
         developer_instructions: None,
         final_output_json_schema: None,

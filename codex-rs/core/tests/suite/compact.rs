@@ -1581,7 +1581,7 @@ async fn auto_compact_runs_after_resume_when_token_usage_is_over_limit() {
             sandbox_policy: SandboxPolicy::DangerFullAccess,
             model: resumed.session_configured.model.clone(),
             effort: None,
-            summary: ReasoningSummary::Auto,
+            summary: Some(ReasoningSummary::Auto),
             collaboration_mode: None,
             personality: None,
             service_tier: None,

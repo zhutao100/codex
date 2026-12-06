@@ -195,7 +195,7 @@ impl ModelInfoPatch {
             model.model_messages = Some(messages);
         }
         if let Some(supports_reasoning_summaries) = self.supports_reasoning_summaries {
-            model.supports_reasoning_summaries = supports_reasoning_summaries;
+            model.override_reasoning_summary_support(supports_reasoning_summaries);
         }
         if let Some(support_verbosity) = self.support_verbosity {
             model.support_verbosity = support_verbosity;

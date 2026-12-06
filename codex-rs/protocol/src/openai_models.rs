@@ -14,6 +14,7 @@ use strum_macros::EnumIter;
 use ts_rs::TS;
 
 use crate::config_types::Personality;
+use crate::config_types::ReasoningSummary;
 use crate::config_types::Verbosity;
 
 const PERSONALITY_PLACEHOLDER: &str = "{{ personality }}";
@@ -229,7 +230,14 @@ pub struct ModelInfo {
     pub base_instructions: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_messages: Option<ModelMessages>,
+    /// Legacy capability; also gates reasoning on providers without OpenAI metadata semantics.
+    #[serde(default)]
     pub supports_reasoning_summaries: bool,
+    /// When omitted, use the legacy summary capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_reasoning_summary_parameter: Option<bool>,
+    #[serde(default)]
+    pub default_reasoning_summary: ReasoningSummary,
     pub support_verbosity: bool,
     pub default_verbosity: Option<Verbosity>,
     pub apply_patch_tool_type: Option<ApplyPatchToolType>,
@@ -258,6 +266,16 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
+    pub fn reasoning_summary_parameter_supported(&self) -> bool {
+        self.supports_reasoning_summary_parameter
+            .unwrap_or(self.supports_reasoning_summaries)
+    }
+
+    pub fn override_reasoning_summary_support(&mut self, supported: bool) {
+        self.supports_reasoning_summaries = supported;
+        self.supports_reasoning_summary_parameter = Some(supported);
+    }
+
     pub fn resolved_context_window(&self) -> Option<i64> {
         self.context_window.or(self.max_context_window)
     }
@@ -467,6 +485,8 @@ mod tests {
             base_instructions: "base".to_string(),
             model_messages: spec,
             supports_reasoning_summaries: false,
+            supports_reasoning_summary_parameter: None,
+            default_reasoning_summary: Default::default(),
             support_verbosity: false,
             default_verbosity: None,
             apply_patch_tool_type: None,
@@ -488,6 +508,37 @@ mod tests {
             personality_friendly: Some("friendly".to_string()),
             personality_pragmatic: Some("pragmatic".to_string()),
         }
+    }
+
+    #[test]
+    fn model_summary_metadata_decodes_legacy_and_modern_capabilities() {
+        let mut legacy = test_model(None);
+        legacy.supports_reasoning_summaries = true;
+        let mut json = serde_json::to_value(&legacy).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("default_reasoning_summary");
+
+        let decoded: ModelInfo = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(decoded, legacy);
+        assert!(decoded.reasoning_summary_parameter_supported());
+
+        json.as_object_mut()
+            .unwrap()
+            .remove("supports_reasoning_summaries");
+        json["supports_reasoning_summary_parameter"] = serde_json::json!(true);
+        json["default_reasoning_summary"] = serde_json::json!("none");
+        let decoded: ModelInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            decoded,
+            ModelInfo {
+                supports_reasoning_summaries: false,
+                supports_reasoning_summary_parameter: Some(true),
+                default_reasoning_summary: ReasoningSummary::None,
+                ..legacy
+            }
+        );
+        assert!(decoded.reasoning_summary_parameter_supported());
     }
 
     #[test]

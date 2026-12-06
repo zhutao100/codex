@@ -186,7 +186,7 @@ async fn stream_thread_name(
             model_info,
             &otel_manager,
             Some(THREAD_NAME_REASONING_EFFORT),
-            ReasoningSummaryConfig::None,
+            Some(ReasoningSummaryConfig::None),
             turn_context.service_tier.clone(),
             None,
         )

@@ -12,7 +12,7 @@ pub(crate) struct TurnContext {
     pub(crate) model_provider_id: String,
     pub(crate) provider: ModelProviderInfo,
     pub(crate) reasoning_effort: Option<ReasoningEffortConfig>,
-    pub(crate) reasoning_summary: ReasoningSummaryConfig,
+    pub(crate) reasoning_summary: Option<ReasoningSummaryConfig>,
     pub(crate) verbosity: SampledVerbosity,
     pub(crate) sampled_controls: Option<SampledControls>,
     pub(crate) service_tier: Option<String>,
@@ -88,7 +88,12 @@ impl TurnContext {
         {
             Some(c) => (c.reasoning, c.verbosity),
             None => (
-                SampledReasoning::for_request(&self.model_info, self.reasoning_effort),
+                SampledReasoning::for_request(
+                    &self.model_info,
+                    self.reasoning_effort,
+                    self.reasoning_summary,
+                    self.provider.is_openai(),
+                ),
                 self.verbosity,
             ),
         }
@@ -119,7 +124,9 @@ impl TurnContext {
             personality: self.personality,
             collaboration_mode: Some(self.collaboration_mode.clone()),
             effort: self.reasoning_effort,
-            summary: self.reasoning_summary,
+            summary: self
+                .reasoning_summary
+                .unwrap_or(self.model_info.default_reasoning_summary),
             user_instructions: self.user_instructions.clone(),
             developer_instructions: self.developer_instructions.clone(),
             final_output_json_schema: self.final_output_json_schema.clone(),

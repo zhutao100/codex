@@ -32,7 +32,7 @@ pub(crate) struct SessionConfiguration {
     pub(super) provider: ModelProviderInfo,
 
     pub(super) collaboration_mode: CollaborationMode,
-    pub(super) model_reasoning_summary: ReasoningSummaryConfig,
+    pub(super) model_reasoning_summary: Option<ReasoningSummaryConfig>,
     pub(super) service_tier: Option<String>,
 
     /// Developer instructions that supplement the base instructions.
@@ -149,7 +149,7 @@ pub(crate) struct SessionSettingsUpdate {
     pub(crate) sandbox_policy: Option<SandboxPolicy>,
     pub(crate) windows_sandbox_level: Option<WindowsSandboxLevel>,
     pub(crate) collaboration_mode: Option<CollaborationMode>,
-    pub(crate) reasoning_summary: Option<ReasoningSummaryConfig>,
+    pub(crate) reasoning_summary: Option<Option<ReasoningSummaryConfig>>,
     pub(crate) service_tier: Option<Option<String>>,
     pub(crate) final_output_json_schema: Option<Option<Value>>,
     pub(crate) personality: Option<Option<Personality>>,
@@ -164,7 +164,8 @@ pub(crate) struct RegularTaskSettings {
     approval: AskForApproval,
     sandbox: SandboxPolicy,
     windows: WindowsSandboxLevel,
-    summary: ReasoningSummaryConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary: Option<ReasoningSummaryConfig>,
     personality: Option<Personality>,
     service_tier: Option<String>,
     schema: Option<Value>,
@@ -266,6 +267,7 @@ impl Session {
     pub(crate) async fn new(
         mut session_configuration: SessionConfiguration,
         config: Arc<Config>,
+        initial_reasoning_summary: ReasoningSummaryConfig,
         auth_manager: Arc<AuthManager>,
         models_manager: Arc<ModelsManager>,
         exec_policy: ExecPolicyManager,
@@ -447,7 +449,7 @@ impl Session {
         otel_manager.conversation_starts(
             session_configuration.provider.name.as_str(),
             session_configuration.collaboration_mode.reasoning_effort(),
-            config.model_reasoning_summary,
+            initial_reasoning_summary,
             config.model_context_window,
             config.model_auto_compact_token_limit,
             config.approval_policy.value(),

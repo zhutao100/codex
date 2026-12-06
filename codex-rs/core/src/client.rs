@@ -742,7 +742,7 @@ impl ModelClientSession {
         endpoint: Option<&str>,
         model_info: &ModelInfo,
         effort: Option<ReasoningEffortConfig>,
-        summary: ReasoningSummaryConfig,
+        summary: Option<ReasoningSummaryConfig>,
         service_tier: Option<String>,
         turn_metadata_header: Option<&str>,
         compression: Compression,
@@ -754,20 +754,19 @@ impl ModelClientSession {
             .sampled_controls
             .as_ref()
             .filter(|c| c.owns_endpoint(endpoint));
-        let reasoning = match sampled.map_or_else(
-            || SampledReasoning::for_request(model_info, effort),
-            |c| c.reasoning,
-        ) {
-            SampledReasoning::Enabled(effort) => Some(Reasoning {
-                effort,
-                summary: if summary == ReasoningSummaryConfig::None {
-                    None
-                } else {
-                    Some(summary)
+        let reasoning = sampled
+            .map_or_else(
+                || {
+                    SampledReasoning::for_request(
+                        model_info,
+                        effort,
+                        summary,
+                        self.provider.is_openai(),
+                    )
                 },
-            }),
-            SampledReasoning::Disabled => None,
-        };
+                |c| c.reasoning,
+            )
+            .into_request(summary);
 
         let mut include = if reasoning.is_some() {
             vec!["reasoning.encrypted_content".to_string()]
@@ -1016,7 +1015,7 @@ impl ModelClientSession {
         model_info: &ModelInfo,
         otel_manager: &OtelManager,
         effort: Option<ReasoningEffortConfig>,
-        summary: ReasoningSummaryConfig,
+        summary: Option<ReasoningSummaryConfig>,
         service_tier: Option<String>,
         turn_metadata_header: Option<&str>,
         http_reason: &'static str,
@@ -1116,7 +1115,7 @@ impl ModelClientSession {
         model_info: &ModelInfo,
         otel_manager: &OtelManager,
         effort: Option<ReasoningEffortConfig>,
-        summary: ReasoningSummaryConfig,
+        summary: Option<ReasoningSummaryConfig>,
         service_tier: Option<String>,
         turn_metadata_header: Option<&str>,
     ) -> std::result::Result<WebsocketStreamOutcome, OpenStreamError> {
@@ -1256,7 +1255,7 @@ impl ModelClientSession {
         model_info: &ModelInfo,
         otel_manager: &OtelManager,
         effort: Option<ReasoningEffortConfig>,
-        summary: ReasoningSummaryConfig,
+        summary: Option<ReasoningSummaryConfig>,
         service_tier: Option<String>,
         turn_metadata_header: Option<&str>,
     ) -> Result<ResponseStream> {
@@ -1280,7 +1279,7 @@ impl ModelClientSession {
         model_info: &ModelInfo,
         otel_manager: &OtelManager,
         effort: Option<ReasoningEffortConfig>,
-        summary: ReasoningSummaryConfig,
+        summary: Option<ReasoningSummaryConfig>,
         service_tier: Option<String>,
         turn_metadata_header: Option<&str>,
     ) -> std::result::Result<ResponseStream, OpenStreamError> {
