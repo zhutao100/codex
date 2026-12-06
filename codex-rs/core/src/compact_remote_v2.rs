@@ -490,6 +490,12 @@ async fn collect_compaction_output(
             context.otel_manager.record_responses(&span, &event);
         }
         match event {
+            ResponseEvent::ModelsEtag(etag) => {
+                sess.services
+                    .models_manager
+                    .refresh_if_new_etag(etag, &context.config)
+                    .await;
+            }
             ResponseEvent::OutputItemDone(item @ ResponseItem::Compaction { .. }) => {
                 count += 1;
                 if candidate.is_none() {

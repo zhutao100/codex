@@ -941,6 +941,12 @@ async fn drain_to_completed(
             ));
         };
         match event {
+            Ok(ResponseEvent::ModelsEtag(etag)) => {
+                sess.services
+                    .models_manager
+                    .refresh_if_new_etag(etag, &turn_context.config)
+                    .await;
+            }
             Ok(ResponseEvent::OutputItemDone(item)) => {
                 output.push(item);
             }

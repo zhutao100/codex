@@ -51,11 +51,11 @@ Create a fresh `ModelClientSession` and routing token for every logical turn. Re
 
 A connection is cacheable only when no request is outstanding or its completion receiver yields a finished response. Both an empty receiver and a closed receiver without a result are non-cacheable. The mapper's exact completed output moves with the baseline; probing completion must not discard it. An unaccepted or failed rollout owner cannot publish a chain. Transport continuation is an optimization, not a durability or inference-cache receipt.
 
-An upgrade's catalog ETag is delivered once for the socket's first generating request. Later response metadata can announce a newer tag without the earlier hint being replayed. A new handshake can supply a fresh hint. See [catalog refresh](model-catalog.md#discoverycache-version).
+An upgrade's catalog ETag is delivered once for the socket's first generating request. Ordinary sampling and both streaming compaction collectors apply it through the same provider-gated catalog refresh. Later response metadata can announce a newer tag without the earlier hint being replayed. A new handshake can supply a fresh hint. See [catalog refresh](model-catalog.md#discoverycache-version).
 
 The [socket pump](../../codex-api/src/endpoint/responses_websocket/pump.rs) reads during blocked writes and flushes automatic Pongs while idle. Small requests can use negotiated per-message deflate. Requests larger than 1 MiB use bounded, uncompressed continuation frames that form one text message. Upload read-ahead is bounded; if an upload started and then failed, already-received peer responses are processed before a local write error. A failed send retires the socket. Replies received before a request starts cannot complete that request.
 
-The handshake's `x-codex-websocket-max-message-bytes` is optional. Compare a valid positive limit with the serialized UTF-8 `response.create` byte length before upload; fragmentation does not change the whole-message limit. A later close 1009 follows ordinary retry behavior after any text frame (including metadata or rate-limit updates).
+The handshake's `x-codex-websocket-max-message-bytes` is optional. Compare a valid positive limit with the serialized UTF-8 `response.create` byte length before upload or committing a [proposed review frame](post_turn_completion_review/request_prefix.md#accounting). Fragmentation does not change the whole-message limit. A later close 1009 follows ordinary retry behavior after any text frame (including metadata or rate-limit updates).
 
 ## Known configuration limits
 
