@@ -29,6 +29,7 @@ use tracing::debug;
 use tracing::trace;
 
 const X_REASONING_INCLUDED_HEADER: &str = "x-reasoning-included";
+pub(crate) const X_MODELS_ETAG_HEADER: &str = "x-models-etag";
 const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 const OPENAI_MODEL_HEADER: &str = "openai-model";
 const TRUSTED_ACCESS_FOR_CYBER_VERIFICATION: &str = "trusted_access_for_cyber";
@@ -63,7 +64,7 @@ pub fn spawn_response_stream(
     let rate_limits = parse_rate_limit(&stream_response.headers);
     let models_etag = stream_response
         .headers
-        .get("X-Models-Etag")
+        .get(X_MODELS_ETAG_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(ToString::to_string);
     let server_model = stream_response
@@ -359,6 +360,18 @@ pub fn process_responses_event(
             cached_tokens_reported = cached.is_some(), cached_tokens = cached, "provider cache receipt");
     }
     match event.kind.as_str() {
+        "response.metadata" | "codex.response.metadata" => {
+            let etag = event.headers.as_ref().and_then(|headers| {
+                headers.as_object()?.iter().find_map(|(name, value)| {
+                    if name.eq_ignore_ascii_case(X_MODELS_ETAG_HEADER) {
+                        json_value_as_string(value)
+                    } else {
+                        None
+                    }
+                })
+            });
+            return Ok(etag.map(ResponseEvent::ModelsEtag));
+        }
         "response.output_item.done" => {
             if let Some(item_val) = event.item {
                 if let Ok(item) = serde_json::from_value::<ResponseItem>(item_val) {

@@ -20,6 +20,7 @@ use tungstenite::protocol::frame::coding::Data;
 use tungstenite::protocol::frame::coding::OpCode;
 
 pub(super) struct WsStream {
+    pub(super) handshake_models_etag: Option<String>,
     tx_command: mpsc::Sender<WsCommand>,
     rx_message: mpsc::UnboundedReceiver<Result<Message, WsError>>,
     pump_task: tokio::task::JoinHandle<()>,
@@ -235,6 +236,7 @@ impl WsStream {
         let (messages, rx_message) = mpsc::unbounded_channel();
         let pump_task = tokio::spawn(WsPump::new(socket, messages).run(commands));
         Self {
+            handshake_models_etag: None,
             tx_command,
             rx_message,
             pump_task,

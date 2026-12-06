@@ -7,6 +7,7 @@ use crate::error::ApiError;
 use crate::provider::Provider;
 use crate::rate_limits::parse_rate_limit_event;
 use crate::sse::responses::ResponsesStreamEvent;
+use crate::sse::responses::X_MODELS_ETAG_HEADER;
 use crate::sse::responses::process_responses_event;
 use crate::telemetry::WebsocketTelemetry;
 use codex_client::TransportError;
@@ -43,7 +44,6 @@ use pump::WsStream;
 
 const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 const X_CODEX_WEBSOCKET_MAX_MESSAGE_BYTES_HEADER: &str = "x-codex-websocket-max-message-bytes";
-const X_MODELS_ETAG_HEADER: &str = "x-models-etag";
 const X_REASONING_INCLUDED_HEADER: &str = "x-reasoning-included";
 const OPENAI_MODEL_HEADER: &str = "openai-model";
 const WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE: &str = "websocket_connection_limit_reached";
@@ -56,14 +56,13 @@ pub struct ResponsesWebsocketConnection {
     // TODO (pakrym): is this the right place for timeout?
     idle_timeout: Duration,
     server_reasoning_included: bool,
-    models_etag: Option<String>,
     server_model: Option<String>,
     telemetry: Option<Arc<dyn WebsocketTelemetry>>,
 }
 
 impl ResponsesWebsocketConnection {
     fn new(
-        stream: WsStream,
+        mut stream: WsStream,
         max_message_bytes: Option<usize>,
         idle_timeout: Duration,
         server_reasoning_included: bool,
@@ -71,12 +70,12 @@ impl ResponsesWebsocketConnection {
         server_model: Option<String>,
         telemetry: Option<Arc<dyn WebsocketTelemetry>>,
     ) -> Self {
+        stream.handshake_models_etag = models_etag;
         Self {
             stream: Arc::new(Mutex::new(Some(stream))),
             max_message_bytes,
             idle_timeout,
             server_reasoning_included,
-            models_etag,
             server_model,
             telemetry,
         }
@@ -96,6 +95,8 @@ impl ResponsesWebsocketConnection {
         request: ResponsesWsRequest,
         turn_state: Option<Arc<OnceLock<String>>>,
     ) -> Result<ResponseStream, ApiError> {
+        let ResponsesWsRequest::ResponseCreate(create) = &request;
+        let generates = create.generate != Some(false);
         let request_text = serialize_websocket_request(&request)?;
         if self
             .max_message_bytes
@@ -108,16 +109,12 @@ impl ResponsesWebsocketConnection {
         let stream = Arc::clone(&self.stream);
         let idle_timeout = self.idle_timeout;
         let server_reasoning_included = self.server_reasoning_included;
-        let models_etag = self.models_etag.clone();
         let server_model = self.server_model.clone();
         let telemetry = self.telemetry.clone();
 
         tokio::spawn(async move {
             if let Some(model) = server_model {
                 let _ = tx_event.send(Ok(ResponseEvent::ServerModel(model))).await;
-            }
-            if let Some(etag) = models_etag {
-                let _ = tx_event.send(Ok(ResponseEvent::ModelsEtag(etag))).await;
             }
             if server_reasoning_included {
                 let _ = tx_event
@@ -139,6 +136,11 @@ impl ResponsesWebsocketConnection {
                     return;
                 };
 
+                // Preserve the upgrade hint through non-generating requests. A later
+                // response's catalog tag must not be overwritten by replaying this hint.
+                if generates && let Some(etag) = ws_stream.handshake_models_etag.take() {
+                    let _ = tx_event.send(Ok(ResponseEvent::ModelsEtag(etag))).await;
+                }
                 tokio::select! {
                     biased;
                     _ = tx_event.closed() => {
