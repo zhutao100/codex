@@ -66,6 +66,9 @@ pub enum CodexErr {
     #[error("stream disconnected before completion: {0}")]
     Stream(String, Option<Duration>),
 
+    #[error("request exceeds WebSocket message size limit")]
+    WebsocketMessageTooLarge,
+
     #[error(
         "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."
     )]
@@ -216,6 +219,7 @@ impl CodexErr {
             | CodexErr::UsageLimitReached(_)
             | CodexErr::ModelCap(_) => false,
             CodexErr::Stream(..)
+            | CodexErr::WebsocketMessageTooLarge
             | CodexErr::Timeout
             | CodexErr::UnexpectedStatus(_)
             | CodexErr::ResponseStreamFailed(_)

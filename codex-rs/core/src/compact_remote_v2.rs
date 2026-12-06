@@ -437,7 +437,11 @@ async fn request_compaction(
         if !retryable(&error) {
             return Err(error);
         }
-        if retries >= max_retries && client.try_switch_fallback_transport(&context.otel_manager) {
+        if client.try_switch_fallback_transport(
+            &context.otel_manager,
+            &error,
+            retries >= max_retries,
+        ) {
             retries = 0;
             continue;
         }

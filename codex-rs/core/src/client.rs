@@ -266,7 +266,7 @@ impl std::fmt::Debug for CachedWebsocketConnection {
 
 enum WebsocketStreamOutcome {
     Stream(ResponseStream),
-    FallbackToHttp,
+    FallbackToHttp(&'static str),
 }
 
 impl ModelClient {
@@ -1109,7 +1109,9 @@ impl ModelClientSession {
                 Err(ApiError::Transport(TransportError::Http { status, .. }))
                     if status == StatusCode::UPGRADE_REQUIRED =>
                 {
-                    return Ok(WebsocketStreamOutcome::FallbackToHttp);
+                    return Ok(WebsocketStreamOutcome::FallbackToHttp(
+                        "websocket_upgrade_required",
+                    ));
                 }
                 Err(err) => return Err(map_api_error(err).into()),
             };
@@ -1152,10 +1154,18 @@ impl ModelClientSession {
                 reason,
                 create.previous_response_id.as_deref(),
             );
-            let stream_result = connection
+            let stream_result = match connection
                 .stream_request(request, Some(Arc::clone(&self.turn_state)))
                 .await
-                .map_err(|err| OpenStreamError::after_send(err, &prepared))?;
+            {
+                Ok(stream) => stream,
+                Err(ApiError::WebsocketMessageTooLarge) => {
+                    return Ok(WebsocketStreamOutcome::FallbackToHttp(
+                        "websocket_message_too_large",
+                    ));
+                }
+                Err(err) => return Err(OpenStreamError::after_send(err, &prepared)),
+            };
             self.websocket_last_request = Some(last_request);
             let (stream, last_response_rx) =
                 map_response_stream(stream_result, otel_manager.clone(), trace);
@@ -1237,9 +1247,9 @@ impl ModelClientSession {
                         .await?
                     {
                         WebsocketStreamOutcome::Stream(stream) => return Ok(stream),
-                        WebsocketStreamOutcome::FallbackToHttp => {
-                            self.switch_to_http(otel_manager, "upgrade_required");
-                            http_reason = "websocket_upgrade_required";
+                        WebsocketStreamOutcome::FallbackToHttp(reason) => {
+                            self.switch_to_http(otel_manager, reason);
+                            http_reason = reason;
                         }
                     }
                 }
@@ -1261,11 +1271,18 @@ impl ModelClientSession {
 
     /// Permanently disables WebSockets for this Codex session and resets WebSocket state.
     ///
-    /// This is used after exhausting the provider retry budget, to force subsequent requests onto
-    /// the HTTP transport. Returns `true` if this call activated fallback, or `false` if fallback
-    /// was already active.
-    pub(crate) fn try_switch_fallback_transport(&mut self, otel_manager: &OtelManager) -> bool {
-        self.switch_to_http(otel_manager, "stream_retries_exhausted")
+    /// Returns whether the failed request should retry immediately on HTTP.
+    pub(crate) fn try_switch_fallback_transport(
+        &mut self,
+        otel_manager: &OtelManager,
+        error: &CodexErr,
+        retries_exhausted: bool,
+    ) -> bool {
+        if matches!(error, CodexErr::WebsocketMessageTooLarge) {
+            return self.switch_to_http(otel_manager, "websocket_message_too_large")
+                || self.disable_websockets();
+        }
+        retries_exhausted && self.switch_to_http(otel_manager, "stream_retries_exhausted")
     }
 
     fn switch_to_http(&mut self, otel_manager: &OtelManager, cause: &'static str) -> bool {
@@ -1943,7 +1960,11 @@ mod tests {
             connection,
         );
         let mut session = client.new_session();
-        assert!(session.try_switch_fallback_transport(&test_otel_manager()));
+        assert!(session.try_switch_fallback_transport(
+            &test_otel_manager(),
+            &CodexErr::Stream("test disconnect".into(), None),
+            true,
+        ));
         assert!(
             client
                 .take_cached_websocket_connection(

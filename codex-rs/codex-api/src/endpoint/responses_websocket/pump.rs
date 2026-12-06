@@ -312,6 +312,7 @@ mod tests {
         let (socket, mut peer) = socket_pair(64).await;
         let connection = ResponsesWebsocketConnection::new(
             socket,
+            None,
             Duration::from_secs(60),
             false,
             None,

@@ -12,6 +12,8 @@ pub enum ApiError {
     Api { status: StatusCode, message: String },
     #[error("stream error: {0}")]
     Stream(String),
+    #[error("request exceeds WebSocket message size limit")]
+    WebsocketMessageTooLarge,
     #[error("context window exceeded")]
     ContextWindowExceeded,
     #[error("quota exceeded")]

@@ -372,6 +372,16 @@ async fn run_compact_task_inner(
             Err(CodexErr::Interrupted) => {
                 return Err(CodexErr::Interrupted);
             }
+            Err(CodexErr::WebsocketMessageTooLarge)
+                if client_session.try_switch_fallback_transport(
+                    &turn_context.otel_manager,
+                    &CodexErr::WebsocketMessageTooLarge,
+                    false,
+                ) =>
+            {
+                retries = 0;
+                continue;
+            }
             Err(e @ CodexErr::ContextWindowExceeded) => {
                 if turn_input_len > 1 {
                     // Trim from the beginning to preserve cache (prefix-based) and keep recent messages intact.

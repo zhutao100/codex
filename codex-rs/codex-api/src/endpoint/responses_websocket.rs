@@ -27,6 +27,7 @@ use tokio_tungstenite::connect_async_tls_with_config;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
@@ -41,6 +42,7 @@ use pump::WsSendOutcome;
 use pump::WsStream;
 
 const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
+const X_CODEX_WEBSOCKET_MAX_MESSAGE_BYTES_HEADER: &str = "x-codex-websocket-max-message-bytes";
 const X_MODELS_ETAG_HEADER: &str = "x-models-etag";
 const X_REASONING_INCLUDED_HEADER: &str = "x-reasoning-included";
 const OPENAI_MODEL_HEADER: &str = "openai-model";
@@ -50,6 +52,7 @@ const WEBSOCKET_CONNECTION_LIMIT_REACHED_MESSAGE: &str = "Responses websocket co
 
 pub struct ResponsesWebsocketConnection {
     stream: Arc<Mutex<Option<WsStream>>>,
+    max_message_bytes: Option<usize>,
     // TODO (pakrym): is this the right place for timeout?
     idle_timeout: Duration,
     server_reasoning_included: bool,
@@ -61,6 +64,7 @@ pub struct ResponsesWebsocketConnection {
 impl ResponsesWebsocketConnection {
     fn new(
         stream: WsStream,
+        max_message_bytes: Option<usize>,
         idle_timeout: Duration,
         server_reasoning_included: bool,
         models_etag: Option<String>,
@@ -69,6 +73,7 @@ impl ResponsesWebsocketConnection {
     ) -> Self {
         Self {
             stream: Arc::new(Mutex::new(Some(stream))),
+            max_message_bytes,
             idle_timeout,
             server_reasoning_included,
             models_etag,
@@ -91,6 +96,13 @@ impl ResponsesWebsocketConnection {
         request: ResponsesWsRequest,
         turn_state: Option<Arc<OnceLock<String>>>,
     ) -> Result<ResponseStream, ApiError> {
+        let request_text = serialize_websocket_request(&request)?;
+        if self
+            .max_message_bytes
+            .is_some_and(|limit| request_text.len() > limit)
+        {
+            return Err(ApiError::WebsocketMessageTooLarge);
+        }
         let (tx_event, rx_event) =
             mpsc::channel::<std::result::Result<ResponseEvent, ApiError>>(1600);
         let stream = Arc::clone(&self.stream);
@@ -99,7 +111,6 @@ impl ResponsesWebsocketConnection {
         let models_etag = self.models_etag.clone();
         let server_model = self.server_model.clone();
         let telemetry = self.telemetry.clone();
-        let request_text = serialize_websocket_request(&request)?;
 
         tokio::spawn(async move {
             if let Some(model) = server_model {
@@ -187,10 +198,11 @@ impl<A: AuthProvider> ResponsesWebsocketClient<A> {
             merge_request_headers(&self.provider.headers, extra_headers, default_headers);
         add_auth_headers_to_header_map(&self.auth, &mut headers);
 
-        let (stream, server_reasoning_included, models_etag, server_model) =
+        let (stream, max_message_bytes, server_reasoning_included, models_etag, server_model) =
             connect_websocket(ws_url, headers, turn_state.clone()).await?;
         Ok(ResponsesWebsocketConnection::new(
             stream,
+            max_message_bytes,
             self.provider.stream_idle_timeout,
             server_reasoning_included,
             models_etag,
@@ -219,7 +231,16 @@ async fn connect_websocket(
     url: Url,
     headers: HeaderMap,
     turn_state: Option<Arc<OnceLock<String>>>,
-) -> Result<(WsStream, bool, Option<String>, Option<String>), ApiError> {
+) -> Result<
+    (
+        WsStream,
+        Option<usize>,
+        bool,
+        Option<String>,
+        Option<String>,
+    ),
+    ApiError,
+> {
     info!("connecting to websocket: {url}");
 
     let mut request = url
@@ -250,6 +271,12 @@ async fn connect_websocket(
         }
     };
 
+    let max_message_bytes = response
+        .headers()
+        .get(X_CODEX_WEBSOCKET_MAX_MESSAGE_BYTES_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<std::num::NonZeroUsize>().ok())
+        .map(std::num::NonZeroUsize::get);
     let reasoning_included = response.headers().contains_key(X_REASONING_INCLUDED_HEADER);
     let models_etag = response
         .headers()
@@ -271,6 +298,7 @@ async fn connect_websocket(
     }
     Ok((
         WsStream::new(stream),
+        max_message_bytes,
         reasoning_included,
         models_etag,
         server_model,
@@ -414,6 +442,7 @@ async fn run_websocket_response_stream(
     turn_state: Option<&OnceLock<String>>,
 ) -> Result<(), ApiError> {
     let mut last_server_model: Option<String> = None;
+    let mut received_text = false;
     trace!("websocket request: {request_text}");
     let start = Instant::now();
     let outcome = ws_stream.send(request_text, idle_timeout).await;
@@ -458,6 +487,7 @@ async fn run_websocket_response_stream(
 
         match message {
             Message::Text(text) => {
+                received_text = true;
                 trace!("websocket event: {text}");
                 if let Some(wrapped_error) = parse_wrapped_websocket_error_event(&text)
                     && let Some(error) =
@@ -521,6 +551,9 @@ async fn run_websocket_response_stream(
                 return Err(ApiError::Stream("unexpected binary websocket event".into()));
             }
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+            Message::Close(Some(frame)) if frame.code == CloseCode::Size && !received_text => {
+                return Err(ApiError::WebsocketMessageTooLarge);
+            }
             Message::Close(_) => {
                 return Err(ApiError::Stream(
                     "websocket closed by server before response.completed".into(),

@@ -44,6 +44,7 @@ Create a fresh `ModelClientSession` for each logical turn. Reuse it for sampling
 |Successful compaction|Clear the logical chain; keep the socket only if its last response completed. The replacement becomes the next full request.|
 |History rewrite or changed request properties|Fail incremental eligibility and send full input.|
 |HTTP 426 during upgrade|Switch to HTTP.|
+|Advertised message limit exceeded, or close 1009 before any received text frame|Switch directly to HTTP without spending the WebSocket retry budget. Replay the complete logical request.|
 |Retryable stream errors exhaust provider retry budget|Switch once to HTTP, reset retries, and keep subsequent turns on HTTP.|
 |Connection lifetime-limit error|Treat as retryable, discard the closed connection, and reconnect.|
 |Wrapped `previous_response_not_found`|Use the normal stream retry budget; resend complete surviving input without the stale ID. Other invalid requests remain terminal.|
@@ -51,6 +52,8 @@ Create a fresh `ModelClientSession` for each logical turn. Reuse it for sampling
 A connection is cacheable only when no request is outstanding or its completion receiver yields a finished response. Both an empty receiver and a closed receiver without a result are non-cacheable. Transport completion makes socket reuse possible; it does not prove task finalization or rollout persistence succeeded.
 
 The [socket pump](../../codex-api/src/endpoint/responses_websocket/pump.rs) reads during blocked writes and flushes automatic Pongs while idle. Small requests can use negotiated per-message deflate. Requests larger than 1 MiB use bounded, uncompressed continuation frames that form one text message. Upload read-ahead is bounded; if an upload started and then failed, already-received peer responses are processed before a local write error. A failed send retires the socket. Replies received before a request starts cannot complete that request.
+
+The handshake's `x-codex-websocket-max-message-bytes` is optional. Compare a valid positive limit with the serialized UTF-8 `response.create` byte length before upload; fragmentation does not change the whole-message limit. A later close 1009 follows ordinary retry behavior after any text frame (including metadata or rate-limit updates).
 
 ## Known configuration limits
 
