@@ -137,8 +137,8 @@ async fn commit_first_review(
     context: &Arc<TurnContext>,
 ) -> (ReviewPromptFrames, Vec<ResponseItem>, ToolSurface) {
     let (proposal, frames, input, tools) = propose_first_review(session, context).await;
-    proposal.commit(0, i64::MAX, None).await.unwrap();
-    proposal.commit(0, i64::MAX, None).await.unwrap();
+    proposal.commit_preferred().await.unwrap();
+    proposal.commit_preferred().await.unwrap();
     (frames, input, tools)
 }
 
@@ -252,21 +252,21 @@ async fn review_refusal_replays_the_correct_side_of_dispatch(mandatory: Option<b
         expected = preferred.clone();
         let cost = 1_000 + frames.tokens();
         proposal
-            .admit(cost, cost - i64::from(short), &mut expected, None)
+            .prepare(cost, cost - i64::from(short), &mut expected, None)
+            .unwrap()
+            .commit()
             .await
             .unwrap();
         assert_eq!(expected[index] != preferred[index], short);
         let mut retry = preferred;
-        let result = proposal
-            .admit(
-                cost,
-                if short { cost + 1 } else { cost - 1 },
-                &mut retry,
-                None,
-            )
-            .await;
+        let result = proposal.prepare(
+            cost,
+            if short { cost + 1 } else { cost - 1 },
+            &mut retry,
+            None,
+        );
         if short {
-            result.unwrap();
+            result.unwrap().commit().await.unwrap();
             assert_eq!(retry, expected);
         } else {
             assert!(matches!(
@@ -901,9 +901,8 @@ async fn review_admission_charges_resolved_tool_schemas(
     let admit = session
         .ordinary_review_admission(&context, &prompt, frames.tokens(), Some(proposal.clone()))
         .await;
-    let Err(CodexErr::ReviewPayloadExceeded { endpoint, .. }) = admit
-        .admit(&prompt, &mut input, context.current_endpoint().as_deref())
-        .await
+    let Err(CodexErr::ReviewPayloadExceeded { endpoint, .. }) =
+        admit.prepare(&prompt, &mut input, context.current_endpoint().as_deref())
     else {
         panic!("ordinary request must be refused at dispatch")
     };
@@ -1008,8 +1007,7 @@ async fn pinned_review_accounts_for_request_surface_changes(grow: bool, change_f
         .await;
     assert_eq!(
         admit
-            .admit(&prompt, &mut items, context.current_endpoint().as_deref())
-            .await
+            .prepare(&prompt, &mut items, context.current_endpoint().as_deref())
             .is_ok(),
         !grow
     );
@@ -1031,8 +1029,7 @@ async fn pinned_review_accounts_for_request_surface_changes(grow: bool, change_f
         assert!(legacy.measured.is_some());
         assert!(
             legacy
-                .admit(&prompt, &mut items, context.current_endpoint().as_deref())
-                .await
+                .prepare(&prompt, &mut items, context.current_endpoint().as_deref())
                 .is_err()
         );
     }
@@ -2144,7 +2141,7 @@ impl SessionTask for ReviewInstallationTask {
         self.ready.notify_one();
         self.enter.notified().await;
         if let Some(proposal) = proposal {
-            proposal.commit(0, i64::MAX, None).await.unwrap();
+            proposal.commit_preferred().await.unwrap();
         } else {
             session
                 .prepare_completion_review_handoff(

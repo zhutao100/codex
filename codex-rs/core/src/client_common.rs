@@ -1,6 +1,8 @@
 use crate::client_common::tools::ToolSpec;
 use crate::config::types::Personality;
 use crate::error::Result;
+use crate::session::PreparedReviewFrame;
+use crate::session::ReviewFrameProposal;
 use codex_api::common::Reasoning;
 pub use codex_api::common::ResponseEvent;
 use codex_protocol::config_types::ReasoningSummary;
@@ -72,18 +74,18 @@ pub(crate) fn response_format_tokens(schema: &Option<Value>) -> i64 {
 #[derive(Clone, Debug)]
 pub(crate) struct ReviewAdmission {
     pub(crate) target: i64,
-    pub(crate) proposal: Option<Arc<crate::session::ReviewFrameProposal>>,
+    pub(crate) proposal: Option<Arc<ReviewFrameProposal>>,
     /// The ordinary estimate is attributable only to this authenticated endpoint.
     pub(crate) measured: Option<(String, i64)>,
 }
 
 impl ReviewAdmission {
-    pub(crate) async fn admit(
+    pub(crate) fn prepare(
         &self,
         prompt: &Prompt,
         items: &mut [ResponseItem],
         endpoint: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<Option<PreparedReviewFrame>> {
         let estimated = match &self.measured {
             Some((owner, tokens)) if Some(owner.as_str()) == endpoint => *tokens,
             _ => items.iter().fold(
@@ -96,10 +98,11 @@ impl ReviewAdmission {
         };
         if let Some(proposal) = &self.proposal {
             return proposal
-                .admit(estimated, self.target, items, endpoint)
-                .await;
+                .prepare(estimated, self.target, items, endpoint)
+                .map(Some);
         }
-        Self::check_size(estimated, self.target, endpoint)
+        Self::check_size(estimated, self.target, endpoint)?;
+        Ok(None)
     }
 
     pub(crate) fn check_size(estimated: i64, target: i64, endpoint: Option<&str>) -> Result<()> {

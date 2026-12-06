@@ -7,7 +7,14 @@ use crate::auth::AuthMode;
 use crate::session::tests::attach_recorder;
 use crate::session::tests::make_session_and_context;
 use core_test_support::responses;
+use futures::StreamExt;
 use pretty_assertions::assert_eq;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::accept_hdr_async_with_config;
+use tokio_tungstenite::tungstenite::handshake::server::Request;
+use tokio_tungstenite::tungstenite::handshake::server::Response;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
@@ -261,6 +268,46 @@ impl ReviewFixture {
             .await;
     }
 
+    async fn switch_on_size_preflight(
+        &mut self,
+    ) -> anyhow::Result<JoinHandle<anyhow::Result<usize>>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let auth = self.auth.clone();
+        let client = routed_client(
+            &self.session,
+            &self.context,
+            auth.clone(),
+            format!("ws://{}", listener.local_addr()?),
+            self.api.uri(),
+        )?;
+        Arc::get_mut(&mut self.session)
+            .unwrap()
+            .services
+            .model_client = client;
+        Ok(tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await?;
+            let mut socket = accept_hdr_async_with_config(
+                tcp,
+                move |_: &Request, mut response: Response| {
+                    assert!(auth.reload());
+                    response.headers_mut().insert(
+                        "x-codex-websocket-max-message-bytes",
+                        http::HeaderValue::from_static("1"),
+                    );
+                    Ok(response)
+                },
+                Some(responses::websocket_accept_config()),
+            )
+            .await?;
+            while let Some(Ok(message)) = socket.next().await {
+                if message.is_text() || message.is_binary() {
+                    return Ok(1);
+                }
+            }
+            Ok(0)
+        }))
+    }
+
     async fn resume(&self) -> Option<String> {
         continue_turn(
             self.session.clone(),
@@ -362,13 +409,15 @@ impl ReviewFixture {
     }
 }
 
-#[test_case::test_case(false, 5_000; "second review retains the preceding dispatched frame")]
-#[test_case::test_case(false, 85_000; "measured mandatory overflow still sends ordinary on the fitting fallback")]
-#[test_case::test_case(true, 5_000; "first ordinary review after installation needs no further checkpoint")]
+#[test_case::test_case(false, 5_000, false; "second review retains the preceding dispatched frame")]
+#[test_case::test_case(false, 85_000, false; "measured mandatory overflow still sends ordinary on the fitting fallback")]
+#[test_case::test_case(true, 5_000, false; "first ordinary review after installation needs no further checkpoint")]
+#[test_case::test_case(false, 5_000, true; "size preflight does not freeze the frame chosen for an unsent request")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_endpoint_accepts_mandatory_review_at_exact_fit(
     installed: bool,
     previous_usage: i64,
+    size_preflight: bool,
 ) -> anyhow::Result<()> {
     core_test_support::skip_if_no_network_unless_localhost!(Ok(()));
     let mut f =
@@ -392,9 +441,21 @@ async fn actual_endpoint_accepts_mandatory_review_at_exact_fit(
                 < f.context.model_info.auto_compact_token_limit().unwrap()
         );
     }
-    f.switch_on_upgrade().await;
+    let ws = if size_preflight {
+        Some(f.switch_on_size_preflight().await?)
+    } else {
+        f.switch_on_upgrade().await;
+        None
+    };
     let followup = responses::mount_sse_once(&f.api, answer("final", "Verified.")).await;
     assert_eq!(f.resume().await.as_deref(), Some("Verified."));
+    if let Some(ws) = ws {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), ws).await???,
+            0,
+            "size preflight must reject the request before upload",
+        );
+    }
     assert_eq!(responses::model_post_count(&f.chat).await?, 2);
     assert_eq!(responses::model_post_count(&f.api).await?, 1);
     let sent = followup.single_request();
@@ -428,25 +489,13 @@ async fn actual_endpoint_accepts_mandatory_review_at_exact_fit(
         .reconstruct_history_from_rollout(&f.context, &items)
         .await;
     assert_eq!(replay.token_usage.unwrap().request_context_tokens, credit);
+    let persisted_frames = replay.completion_review.unwrap().prompt_frames;
+    assert!(sent.input().contains(&serde_json::to_value(
+        &persisted_frames.0.last().unwrap().item
+    )?));
     assert_eq!(
-        replay
-            .completion_review
-            .unwrap()
-            .prompt_frames
-            .0
-            .last()
-            .unwrap()
-            .item,
-        f.session
-            .state
-            .lock()
-            .await
-            .completion_review
-            .prompt_frames
-            .0
-            .last()
-            .unwrap()
-            .item
+        persisted_frames,
+        f.session.state.lock().await.completion_review.prompt_frames
     );
     Ok(())
 }

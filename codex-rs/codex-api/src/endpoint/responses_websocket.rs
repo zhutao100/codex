@@ -60,6 +60,21 @@ pub struct ResponsesWebsocketConnection {
     telemetry: Option<Arc<dyn WebsocketTelemetry>>,
 }
 
+/// A serialized request that passed this connection's size preflight but has not started.
+pub struct PreparedWebsocketRequest<'a> {
+    connection: &'a ResponsesWebsocketConnection,
+    text: String,
+    generates: bool,
+}
+
+impl PreparedWebsocketRequest<'_> {
+    /// Starts streaming the exact bytes checked during preparation.
+    pub fn start(self, turn_state: Option<Arc<OnceLock<String>>>) -> ResponseStream {
+        self.connection
+            .start_request(self.text, self.generates, turn_state)
+    }
+}
+
 impl ResponsesWebsocketConnection {
     fn new(
         mut stream: WsStream,
@@ -95,15 +110,36 @@ impl ResponsesWebsocketConnection {
         request: ResponsesWsRequest,
         turn_state: Option<Arc<OnceLock<String>>>,
     ) -> Result<ResponseStream, ApiError> {
-        let ResponsesWsRequest::ResponseCreate(create) = &request;
+        Ok(self.prepare_request(&request)?.start(turn_state))
+    }
+
+    /// Checks the actual UTF-8 message size without scheduling any socket I/O.
+    pub fn prepare_request(
+        &self,
+        request: &ResponsesWsRequest,
+    ) -> Result<PreparedWebsocketRequest<'_>, ApiError> {
+        let ResponsesWsRequest::ResponseCreate(create) = request;
         let generates = create.generate != Some(false);
-        let request_text = serialize_websocket_request(&request)?;
+        let text = serialize_websocket_request(request)?;
         if self
             .max_message_bytes
-            .is_some_and(|limit| request_text.len() > limit)
+            .is_some_and(|limit| text.len() > limit)
         {
             return Err(ApiError::WebsocketMessageTooLarge);
         }
+        Ok(PreparedWebsocketRequest {
+            connection: self,
+            text,
+            generates,
+        })
+    }
+
+    fn start_request(
+        &self,
+        request_text: String,
+        generates: bool,
+        turn_state: Option<Arc<OnceLock<String>>>,
+    ) -> ResponseStream {
         let (tx_event, rx_event) =
             mpsc::channel::<std::result::Result<ResponseEvent, ApiError>>(1600);
         let stream = Arc::clone(&self.stream);
@@ -170,7 +206,7 @@ impl ResponsesWebsocketConnection {
             }
         });
 
-        Ok(ResponseStream { rx_event })
+        ResponseStream { rx_event }
     }
 }
 

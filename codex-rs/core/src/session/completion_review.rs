@@ -69,6 +69,17 @@ enum FrameForm {
     Mandatory,
 }
 
+pub(crate) struct PreparedReviewFrame {
+    proposal: Arc<ReviewFrameProposal>,
+    form: FrameForm,
+}
+
+impl PreparedReviewFrame {
+    pub(crate) async fn commit(&self) -> CodexResult<()> {
+        self.proposal.commit_form(self.form).await
+    }
+}
+
 impl ReviewFrameProposal {
     pub(super) fn new(
         session: &Arc<Session>,
@@ -200,50 +211,48 @@ impl ReviewFrameProposal {
         )
     }
 
-    pub(crate) async fn admit(
+    pub(crate) fn prepare(
         self: &Arc<Self>,
         estimated: i64,
         target: i64,
         items: &mut [ResponseItem],
         endpoint: Option<&str>,
-    ) -> CodexResult<()> {
-        self.commit(estimated, target, endpoint).await?;
+    ) -> CodexResult<PreparedReviewFrame> {
+        let form = self.committed.get().copied().unwrap_or_else(|| {
+            if estimated > target && self.mandatory.is_some() {
+                FrameForm::Mandatory
+            } else {
+                FrameForm::Preferred
+            }
+        });
+        crate::client_common::ReviewAdmission::check_size(
+            self.cost(estimated, form),
+            target,
+            endpoint,
+        )?;
         if let Some((index, mandatory)) = &self.mandatory
-            && self.committed.get() == Some(&FrameForm::Mandatory)
+            && form == FrameForm::Mandatory
         {
             items[*index] = mandatory.item.clone();
         }
-        Ok(())
+        Ok(PreparedReviewFrame {
+            proposal: Arc::clone(self),
+            form,
+        })
     }
 
-    pub(super) async fn commit(
-        self: &Arc<Self>,
-        estimated: i64,
-        target: i64,
-        endpoint: Option<&str>,
-    ) -> CodexResult<()> {
+    async fn commit_form(self: &Arc<Self>, form: FrameForm) -> CodexResult<()> {
         let chosen = self
             .committed
             .get_or_try_init(|| async {
                 let session = self.session.upgrade().ok_or(CodexErr::TurnAborted)?;
                 let proposal = Arc::clone(self);
-                let endpoint = endpoint.map(str::to_owned);
                 session
                     .completion_review_transaction(move |session| async move {
                         let state = session.state.lock().await;
                         if !proposal.owns_outgoing(&state)? {
                             return Err(CodexErr::ReviewSuperseded);
                         }
-                        let form = if estimated > target && proposal.mandatory.is_some() {
-                            FrameForm::Mandatory
-                        } else {
-                            FrameForm::Preferred
-                        };
-                        crate::client_common::ReviewAdmission::check_size(
-                            proposal.cost(estimated, form),
-                            target,
-                            endpoint.as_deref(),
-                        )?;
                         drop(state);
                         if let Some(advice) = &proposal.advice {
                             session
@@ -263,11 +272,15 @@ impl ReviewFrameProposal {
                     .await?
             })
             .await?;
-        crate::client_common::ReviewAdmission::check_size(
-            self.cost(estimated, *chosen),
-            target,
-            endpoint,
-        )
+        if *chosen != form {
+            return Err(CodexErr::ReviewSuperseded);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn commit_preferred(self: &Arc<Self>) -> CodexResult<()> {
+        self.commit_form(FrameForm::Preferred).await
     }
 }
 

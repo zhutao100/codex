@@ -251,6 +251,7 @@ use codex_protocol::user_input::UserInput;
 use tokio::sync::watch;
 
 mod completion_review;
+pub(crate) use completion_review::PreparedReviewFrame;
 pub(crate) use completion_review::ReviewFrameProposal;
 mod handlers;
 mod mcp;

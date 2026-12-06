@@ -25,6 +25,7 @@ use crate::api_bridge::map_api_error;
 use crate::api_bridge::resolve_request_auth;
 use crate::auth::AuthMode;
 use crate::auth::UnauthorizedRecovery;
+use crate::session::PreparedReviewFrame;
 use codex_api::CompactClient as ApiCompactClient;
 use codex_api::CompactionInput as ApiCompactionInput;
 use codex_api::MemoriesClient as ApiMemoriesClient;
@@ -203,6 +204,7 @@ struct PreparedResponses {
     prompt: ApiPrompt,
     endpoint: Option<String>,
     compact_trim: Option<(usize, i64)>,
+    review_frame: Option<PreparedReviewFrame>,
 }
 
 /// Opening a transport is not necessarily a model request (e.g. a refused WS
@@ -239,6 +241,13 @@ impl From<OpenStreamError> for CodexErr {
 }
 
 impl PreparedResponses {
+    async fn commit_review_frame(&self) -> Result<()> {
+        if let Some(frame) = &self.review_frame {
+            frame.commit().await?;
+        }
+        Ok(())
+    }
+
     fn attach(self, mut stream: ResponseStream) -> ResponseStream {
         stream.endpoint_sha256 = self.endpoint;
         if let Some((rewritten_outputs, estimated_deleted_tokens)) = self.compact_trim {
@@ -698,7 +707,7 @@ impl ModelClientSession {
         Ok((provider, endpoint))
     }
 
-    async fn build_responses_request(
+    fn build_responses_request(
         &self,
         prompt: &Prompt,
         endpoint: Option<String>,
@@ -716,11 +725,10 @@ impl ModelClientSession {
         let mut items =
             project_provider_input(std::borrow::Cow::Borrowed(&prompt.input), &self.provider)
                 .into_owned();
-        if let Some(admission) = &prompt.review_admission {
-            admission
-                .admit(prompt, &mut items, endpoint.as_deref())
-                .await?;
-        }
+        let review_frame = match &prompt.review_admission {
+            Some(admission) => admission.prepare(prompt, &mut items, endpoint.as_deref())?,
+            None => None,
+        };
         let compact_trim = prompt
             .helper_fit
             .as_ref()
@@ -735,6 +743,7 @@ impl ModelClientSession {
             prompt,
             endpoint,
             compact_trim,
+            review_frame,
         })
     }
 
@@ -1029,10 +1038,9 @@ impl ModelClientSession {
                 .map_err(map_api_error)?;
             let (stream, _last_response_rx) =
                 map_response_stream(stream, otel_manager.clone(), None);
-            return Ok(self
-                .build_responses_request(prompt, None)
-                .await?
-                .attach(stream));
+            let prepared = self.build_responses_request(prompt, None)?;
+            prepared.commit_review_frame().await?;
+            return Ok(prepared.attach(stream));
         }
 
         let auth_manager = self.client.state.auth_manager.clone();
@@ -1052,7 +1060,8 @@ impl ModelClientSession {
                     .map(super::auth::AuthManager::unauthorized_recovery);
             }
             let (api_provider, endpoint) = self.resolve_responses_route(request_auth.auth_mode)?;
-            let prepared = self.build_responses_request(prompt, endpoint).await?;
+            let prepared = self.build_responses_request(prompt, endpoint)?;
+            prepared.commit_review_frame().await?;
             let api_auth = request_auth.provider;
             self.bind_request_auth(api_auth.socket_auth(request_auth.auth_mode));
             if matches!(self.websocket_owner, WebsocketOwner::Shared) {
@@ -1184,9 +1193,7 @@ impl ModelClientSession {
                 Err(err) => return Err(map_api_error(err).into()),
             };
 
-            // A refused upgrade sends no model input. Fit only the route that accepted
-            // the socket; an HTTP fallback resolves its own provider and prompt.
-            let prepared = self.build_responses_request(prompt, endpoint).await?;
+            let prepared = self.build_responses_request(prompt, endpoint)?;
             let (request, last_request, failure) =
                 self.prepare_websocket_request(&model_info.slug, &prepared.prompt, &options);
             let connection = self.connection.as_ref().ok_or_else(|| {
@@ -1194,6 +1201,18 @@ impl ModelClientSession {
                     "websocket connection is unavailable".to_string(),
                 ))
             })?;
+            let wire = match connection.prepare_request(&request) {
+                Ok(wire) => wire,
+                Err(ApiError::WebsocketMessageTooLarge) => {
+                    return Ok(WebsocketStreamOutcome::FallbackToHttp {
+                        cause: "websocket_message_too_large",
+                        trace_reason: "websocket_message_too_large",
+                    });
+                }
+                Err(err) => return Err(map_api_error(err).into()),
+            };
+            // An unsent request must not freeze a frame that fits only the abandoned route.
+            prepared.commit_review_frame().await?;
             let (mode, reason, previous, current) = match failure {
                 None => ("incremental", "incremental", "none", "none"),
                 Some(failure) => {
@@ -1222,19 +1241,7 @@ impl ModelClientSession {
                 reason,
                 create.previous_response_id.as_deref(),
             );
-            let stream_result = match connection
-                .stream_request(request, Some(Arc::clone(&self.turn_state)))
-                .await
-            {
-                Ok(stream) => stream,
-                Err(ApiError::WebsocketMessageTooLarge) => {
-                    return Ok(WebsocketStreamOutcome::FallbackToHttp {
-                        cause: "websocket_message_too_large",
-                        trace_reason: "websocket_message_too_large",
-                    });
-                }
-                Err(err) => return Err(OpenStreamError::after_send(err, &prepared)),
-            };
+            let stream_result = wire.start(Some(Arc::clone(&self.turn_state)));
             self.websocket_last_request = Some(last_request);
             let (stream, last_response_rx) =
                 map_response_stream(stream_result, otel_manager.clone(), trace);
