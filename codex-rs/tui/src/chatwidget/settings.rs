@@ -283,8 +283,8 @@ impl ChatWidget {
             choices.len() - 1
         };
 
-        let next = choices[next_idx].clone();
-        self.apply_model_and_effort(next.model.to_string(), Some(next.default_reasoning_effort));
+        let next = &choices[next_idx];
+        self.apply_model_and_effort(next.model.clone(), Self::preset_effort_override(next));
     }
 
     pub(super) fn cycle_reasoning_effort_shortcut(&mut self, direction: isize) {

@@ -92,11 +92,9 @@ impl ChatWidget {
             .map(|preset| {
                 let description =
                     (!preset.description.is_empty()).then_some(preset.description.clone());
+                let effort = Self::preset_effort_override(&preset);
                 let model = preset.model.clone();
-                let actions = Self::model_selection_actions(
-                    model.clone(),
-                    Some(preset.default_reasoning_effort),
-                );
+                let actions = Self::model_selection_actions(model.clone(), effort);
                 SelectionItem {
                     name: preset.display_name.clone(),
                     description,
@@ -210,7 +208,7 @@ impl ChatWidget {
             let description =
                 (!preset.description.is_empty()).then_some(preset.description.to_string());
             let is_current = preset.model.as_str() == self.current_model();
-            let single_supported_effort = preset.supported_reasoning_efforts.len() == 1;
+            let needs_effort_picker = preset.supported_reasoning_efforts.len() > 1;
             let preset_for_action = preset.clone();
             let actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
                 let preset_for_event = preset_for_action.clone();
@@ -224,7 +222,7 @@ impl ChatWidget {
                 is_current,
                 is_default: preset.is_default,
                 actions,
-                dismiss_on_select: single_supported_effort,
+                dismiss_on_select: !needs_effort_picker,
                 ..Default::default()
             });
         }
@@ -239,6 +237,18 @@ impl ChatWidget {
             header,
             ..Default::default()
         });
+    }
+
+    pub(super) fn preset_effort_override(preset: &ModelPreset) -> Option<ReasoningEffortConfig> {
+        let effort = preset.default_reasoning_effort;
+        // An absent default is projected as `None` in the preset. Only store
+        // that value as an override when the model advertises it as a choice.
+        (effort != ReasoningEffortConfig::None
+            || preset
+                .supported_reasoning_efforts
+                .iter()
+                .any(|choice| choice.effort == effort))
+        .then_some(effort)
     }
 
     pub(super) fn model_selection_actions(
@@ -277,6 +287,18 @@ impl ChatWidget {
 
     /// Open a popup to choose the reasoning effort (stage 2) for the given model.
     pub(crate) fn open_reasoning_popup(&mut self, preset: ModelPreset) {
+        match preset.supported_reasoning_efforts.as_slice() {
+            [] => {
+                let effort = Self::preset_effort_override(&preset);
+                self.apply_model_and_effort(preset.model, effort);
+                return;
+            }
+            [choice] => {
+                self.apply_model_and_effort(preset.model, Some(choice.effort));
+                return;
+            }
+            _ => {}
+        }
         let default_effort: ReasoningEffortConfig = preset.default_reasoning_effort;
         let supported = preset.supported_reasoning_efforts;
 
@@ -293,22 +315,6 @@ impl ChatWidget {
                 });
             }
         }
-        if choices.is_empty() {
-            choices.push(EffortChoice {
-                stored: Some(default_effort),
-                display: default_effort,
-            });
-        }
-
-        if choices.len() == 1 {
-            if let Some(effort) = choices.first().and_then(|c| c.stored) {
-                self.apply_model_and_effort(preset.model, Some(effort));
-            } else {
-                self.apply_model_and_effort(preset.model, None);
-            }
-            return;
-        }
-
         let default_choice: Option<ReasoningEffortConfig> = choices
             .iter()
             .any(|choice| choice.stored == Some(default_effort))

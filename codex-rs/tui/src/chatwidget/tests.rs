@@ -23,12 +23,17 @@ use codex_core::AuthManager;
 use codex_core::CodexAuth;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
+use codex_core::config::ConfigToml;
 use codex_core::config::Constrained;
 use codex_core::config::ConstraintError;
+use codex_core::config::edit::ConfigEditsBuilder;
 use codex_core::config::types::ProgressLegendMode;
 use codex_core::config_loader::RequirementSource;
 use codex_core::features::Feature;
 use codex_core::models_manager::manager::ModelsManager;
+use codex_core::models_manager::overlay::ModelInfoPatch;
+use codex_core::models_manager::overlay::ModelOverlay;
+use codex_core::models_manager::overlay::ModelOverlayEntry;
 use codex_core::protocol::AgentMessageDeltaEvent;
 use codex_core::protocol::AgentMessageEvent;
 use codex_core::protocol::AgentReasoningDeltaEvent;
@@ -4968,6 +4973,92 @@ async fn single_reasoning_option_skips_selection() {
             .iter()
             .any(|ev| matches!(ev, AppEvent::UpdateReasoningEffort(Some(effort)) if *effort == ReasoningEffortConfig::High)),
         "expected reasoning effort to be applied automatically; events: {events:?}"
+    );
+}
+
+async fn no_effort_picker_fixture() -> (ChatWidget, tokio::sync::mpsc::UnboundedReceiver<AppEvent>)
+{
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-6.1-sol")).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.config.model_overlay = Some(ModelOverlay {
+        models: vec![ModelOverlayEntry {
+            slug: "fixture-custom-model".into(),
+            model_provider: None,
+            patch: ModelInfoPatch {
+                visibility: Some(codex_protocol::openai_models::ModelVisibility::List),
+                supports_reasoning_summaries: Some(false),
+                ..Default::default()
+            },
+            final_instruction_override: None,
+        }],
+        ..Default::default()
+    });
+    chat.set_reasoning_effort(Some(ReasoningEffortConfig::High));
+    while events.try_recv().is_ok() {}
+    (chat, events)
+}
+
+#[tokio::test]
+async fn model_without_effort_choices_closes_picker_and_clears_saved_effort() -> anyhow::Result<()>
+{
+    let (mut chat, mut events) = no_effort_picker_fixture().await;
+    let preset = get_available_model(&chat, "fixture-custom-model");
+    assert!(preset.supported_reasoning_efforts.is_empty());
+    chat.open_model_popup_with_presets(vec![preset]);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    let mut selected = None;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            AppEvent::OpenReasoningPopup { model } => chat.open_reasoning_popup(model),
+            AppEvent::PersistModelSelection { model, effort } => selected = Some((model, effort)),
+            _ => {}
+        }
+    }
+    assert!(chat.bottom_pane.no_modal_or_popup_active());
+    chat.handle_paste("continue drafting".to_string());
+    assert_eq!(chat.bottom_pane.composer_text(), "continue drafting");
+
+    let (model, effort) = selected.expect("a model selection to persist");
+    let home = tempfile::tempdir()?;
+    let config_path = home.path().join("config.toml");
+    tokio::fs::write(&config_path, "model_reasoning_effort = \"high\"\n").await?;
+    ConfigEditsBuilder::new(home.path())
+        .set_model(Some(&model), effort)
+        .apply()
+        .await?;
+    let saved: ConfigToml = toml::from_str(&tokio::fs::read_to_string(config_path).await?)?;
+    assert_eq!(
+        (saved.model.as_deref(), saved.model_reasoning_effort),
+        (Some("fixture-custom-model"), None),
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_shortcut_leaves_unadvertised_effort_unset() {
+    let (mut chat, mut events) = no_effort_picker_fixture().await;
+    let presets = chat
+        .models_manager
+        .try_list_models(&chat.config)
+        .expect("models lock available");
+    let choices = ChatWidget::model_shortcut_choices(chat.current_model(), presets);
+    let current = choices
+        .iter()
+        .position(|preset| preset.model == chat.current_model())
+        .expect("current model in shortcuts");
+    let target = choices
+        .iter()
+        .position(|preset| preset.model == "fixture-custom-model")
+        .expect("custom model in shortcuts");
+    chat.cycle_model_shortcut(target as isize - current as isize);
+
+    assert_eq!(
+        std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+            AppEvent::PersistModelSelection { model, effort } => Some((model, effort)),
+            _ => None,
+        }),
+        Some(("fixture-custom-model".to_string(), None)),
     );
 }
 
