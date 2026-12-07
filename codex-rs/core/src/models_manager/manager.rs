@@ -165,7 +165,10 @@ impl ModelsManager {
                 .iter()
                 .any(|candidate| candidate.slug == entry.slug)
             {
-                candidates.push(model_info::model_info_from_slug(&entry.slug));
+                candidates.push(model_info::model_info_from_slug(
+                    &entry.slug,
+                    /*supports_reasoning_summaries*/ false,
+                ));
             }
         }
         let matched_slug = Self::find_model_match(model, &candidates)
@@ -252,7 +255,8 @@ impl ModelsManager {
         // retry for namespaced slugs like `custom/gpt-6.1-sol`.
         let overlaid_candidates;
         let candidates = if let Some(overlay) = config.model_overlay.as_ref() {
-            overlaid_candidates = overlay.apply_to_candidates(candidates);
+            overlaid_candidates =
+                overlay.apply_to_candidates(candidates, config.model_supports_reasoning_summaries);
             overlaid_candidates.as_slice()
         } else {
             candidates
@@ -268,11 +272,14 @@ impl ModelsManager {
     }
 
     fn construct_fallback_model_info(model: &str, config: &Config) -> ModelInfo {
-        let mut model_info = model_info::model_info_from_slug(model);
-        if let Some(overlay) = config.model_overlay.as_ref() {
-            overlay.apply_to_fallback_model(&mut model_info);
-        }
-        model_info::with_config_overrides(model_info, config)
+        let summary_support_override = config.model_supports_reasoning_summaries;
+        let fallback = match &config.model_overlay {
+            Some(overlay) => overlay.fallback_model(model, summary_support_override),
+            None => {
+                model_info::model_info_from_slug(model, summary_support_override.unwrap_or(true))
+            }
+        };
+        model_info::with_config_overrides(fallback, config)
     }
 
     async fn get_model_info_from_cache(&self, model: &str, config: &Config) -> Option<ModelInfo> {
@@ -483,7 +490,10 @@ impl ModelsManager {
     ) -> Vec<ModelInfo> {
         let Some(mut models) = openai else {
             return match &config.model_overlay {
-                Some(overlay) => overlay.apply_to_candidates(bundled_models()),
+                Some(overlay) => overlay.apply_to_candidates(
+                    bundled_models(),
+                    config.model_supports_reasoning_summaries,
+                ),
                 None => bundled_models().to_vec(),
             };
         };
@@ -504,7 +514,7 @@ impl ModelsManager {
                     .cloned(),
             );
         }
-        overlay.apply_to_candidates(&models)
+        overlay.apply_to_candidates(&models, config.model_supports_reasoning_summaries)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1091,7 +1101,10 @@ mod tests {
             (false, Some(Freeform), Some(Freeform)),
         ] {
             config.include_apply_patch_tool = legacy;
-            let mut model = model_info::model_info_from_slug("custom-model");
+            let mut model = model_info::model_info_from_slug(
+                "custom-model",
+                /*supports_reasoning_summaries*/ true,
+            );
             model.apply_patch_tool_type = declared;
             assert_eq!(
                 model_info::with_config_overrides(model, &config).apply_patch_tool_type,

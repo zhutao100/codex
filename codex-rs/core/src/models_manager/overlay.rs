@@ -28,7 +28,11 @@ pub struct ModelOverlay {
 }
 
 impl ModelOverlay {
-    pub(crate) fn apply_to_candidates(&self, candidates: &[ModelInfo]) -> Vec<ModelInfo> {
+    pub(crate) fn apply_to_candidates(
+        &self,
+        candidates: &[ModelInfo],
+        summary_support_override: Option<bool>,
+    ) -> Vec<ModelInfo> {
         let mut overlaid: Vec<ModelInfo> = candidates
             .iter()
             .cloned()
@@ -45,27 +49,48 @@ impl ModelOverlay {
                     .patch
                     .apply_to(model, entry.final_instruction_override.is_some());
             } else if entry.creates_model_candidate() {
-                let mut model = model_info::model_info_from_slug(&entry.slug);
-                self.cross_model
-                    .apply_to(&mut model, self.final_instruction_override.is_some());
-                entry
-                    .patch
-                    .apply_to(&mut model, entry.final_instruction_override.is_some());
-                overlaid.push(model);
+                overlaid.push(self.build_fallback(
+                    &entry.slug,
+                    Some(entry),
+                    summary_support_override,
+                ));
             }
         }
 
         overlaid
     }
 
-    pub(crate) fn apply_to_fallback_model(&self, model: &mut ModelInfo) {
+    pub(crate) fn fallback_model(
+        &self,
+        slug: &str,
+        summary_support_override: Option<bool>,
+    ) -> ModelInfo {
+        self.build_fallback(
+            slug,
+            self.models.iter().find(|entry| entry.slug == slug),
+            summary_support_override,
+        )
+    }
+
+    fn build_fallback(
+        &self,
+        slug: &str,
+        entry: Option<&ModelOverlayEntry>,
+        summary_support_override: Option<bool>,
+    ) -> ModelInfo {
+        let supports_reasoning_summaries = summary_support_override
+            .or(entry.and_then(|entry| entry.patch.supports_reasoning_summaries))
+            .or(self.cross_model.supports_reasoning_summaries)
+            .unwrap_or(true);
+        let mut model = model_info::model_info_from_slug(slug, supports_reasoning_summaries);
         self.cross_model
-            .apply_to(model, self.final_instruction_override.is_some());
-        if let Some(entry) = self.models.iter().find(|entry| entry.slug == model.slug) {
+            .apply_to(&mut model, self.final_instruction_override.is_some());
+        if let Some(entry) = entry {
             entry
                 .patch
-                .apply_to(model, entry.final_instruction_override.is_some());
+                .apply_to(&mut model, entry.final_instruction_override.is_some());
         }
+        model
     }
 
     pub(crate) fn final_instruction_override_for_slug(&self, slug: &str) -> Option<String> {
@@ -695,7 +720,7 @@ mod tests {
             ..Default::default()
         };
 
-        let overlaid = overlay.apply_to_candidates(&[]);
+        let overlaid = overlay.apply_to_candidates(&[], None);
 
         assert_eq!(overlaid.len(), 1);
         assert_eq!(overlaid[0].slug, "private-model");

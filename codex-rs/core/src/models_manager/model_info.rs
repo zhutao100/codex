@@ -60,13 +60,18 @@ pub(crate) fn with_config_overrides(mut model: ModelInfo, config: &Config) -> Mo
 }
 
 /// Build a minimal fallback model descriptor for missing/unknown slugs.
-pub(crate) fn model_info_from_slug(slug: &str) -> ModelInfo {
+pub(crate) fn model_info_from_slug(slug: &str, supports_reasoning_summaries: bool) -> ModelInfo {
     ModelInfo {
         slug: slug.to_string(),
         display_name: slug.to_string(),
         description: None,
-        default_reasoning_level: Some(ReasoningEffort::Medium),
-        supported_reasoning_levels: supported_reasoning_level_low_medium_high(),
+        // These are legacy defaults, not evidence that a model accepts effort.
+        default_reasoning_level: supports_reasoning_summaries.then_some(ReasoningEffort::Medium),
+        supported_reasoning_levels: if supports_reasoning_summaries {
+            supported_reasoning_level_low_medium_high()
+        } else {
+            Vec::new()
+        },
         shell_type: ConfigShellToolType::ShellCommand,
         visibility: ModelVisibility::None,
         supported_in_api: true,
@@ -74,7 +79,7 @@ pub(crate) fn model_info_from_slug(slug: &str) -> ModelInfo {
         upgrade: None,
         base_instructions: OTHERS_INSTRUCTIONS.to_string(),
         model_messages: None,
-        supports_reasoning_summaries: true,
+        supports_reasoning_summaries,
         supports_reasoning_summary_parameter: None,
         default_reasoning_summary: Default::default(),
         support_verbosity: true,

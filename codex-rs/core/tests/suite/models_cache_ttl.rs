@@ -4,6 +4,9 @@ use chrono::Utc;
 use codex_core::CodexAuth;
 use codex_core::features::Feature;
 use codex_core::models_manager::manager::RefreshStrategy;
+use codex_core::models_manager::overlay::ModelInfoPatch;
+use codex_core::models_manager::overlay::ModelOverlay;
+use codex_core::models_manager::overlay::ModelOverlayEntry;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
@@ -37,6 +40,88 @@ const REMOTE_MODEL: &str = "codex-test-ttl";
 const VERSIONED_MODEL: &str = "codex-test-versioned";
 const MISSING_VERSION_MODEL: &str = "codex-test-missing-version";
 const DIFFERENT_VERSION_MODEL: &str = "codex-test-different-version";
+
+#[derive(Clone, Copy)]
+enum EffortSource {
+    Fallback,
+    OverlayWithoutEffort,
+    Cached,
+    Overlay,
+}
+
+#[test_case::test_case(EffortSource::Fallback, None; "uncatalogued model")]
+#[test_case::test_case(EffortSource::OverlayWithoutEffort, None; "overlay without effort metadata")]
+#[test_case::test_case(EffortSource::Cached, Some(ReasoningEffort::Medium); "catalog default")]
+#[test_case::test_case(EffortSource::Overlay, Some(ReasoningEffort::Low); "overlay default")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openai_uses_advertised_effort_with_summaries_disabled(
+    source: EffortSource,
+    effort: Option<ReasoningEffort>,
+) -> Result<()> {
+    core_test_support::skip_if_no_network_unless_localhost!(Ok(()));
+
+    const MODEL: &str = "fixture-responses-model";
+    let server = MockServer::start().await;
+    let mut builder = test_codex()
+        .with_model(MODEL)
+        .with_auth(CodexAuth::from_api_key("fixture"))
+        .with_config(move |config| {
+            config.model_supports_reasoning_summaries = Some(false);
+            config.model_reasoning_effort = None;
+            if matches!(
+                source,
+                EffortSource::Overlay | EffortSource::OverlayWithoutEffort
+            ) {
+                config.model_overlay = Some(ModelOverlay {
+                    models: vec![ModelOverlayEntry {
+                        slug: MODEL.into(),
+                        model_provider: None,
+                        patch: ModelInfoPatch {
+                            display_name: Some("Fixture model".into()),
+                            default_reasoning_level: effort.map(Some),
+                            ..Default::default()
+                        },
+                        final_instruction_override: None,
+                    }],
+                    ..Default::default()
+                });
+            }
+        });
+    if matches!(source, EffortSource::Cached) {
+        builder = builder.with_pre_build_hook(|home| {
+            let cache = ModelsCache {
+                fetched_at: Utc::now(),
+                etag: None,
+                client_version: Some(codex_core::models_manager::client_version_to_whole()),
+                models: vec![test_remote_model(MODEL, 1)],
+            };
+            if let Err(err) = write_cache_sync(&home.join(CACHE_FILE), &cache) {
+                panic!("write fixture cache: {err}");
+            }
+        });
+    }
+    let test = builder.build(&server).await?;
+    let response = responses::mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("r1"), ev_completed("r1")]),
+    )
+    .await;
+    test.submit_turn("Use the fixture model").await?;
+
+    let body = response.single_request().body_json();
+    assert_eq!(body["model"], MODEL);
+    assert_eq!(
+        body["reasoning"],
+        effort.map_or(serde_json::Value::Null, |effort| json!({"effort": effort}))
+    );
+    let include = if effort.is_some() {
+        json!(["reasoning.encrypted_content"])
+    } else {
+        json!([])
+    };
+    assert_eq!(body["include"], include);
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_resolves_model_reasoning_summary_without_dropping_effort() -> Result<()> {
