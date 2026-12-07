@@ -17,7 +17,6 @@ codex_rust_crate(
         allow_empty = True,
     ),
     integration_compile_data_extra = [
-        "//codex-rs/apply-patch:apply_patch_tool_instructions.md",
         "models.json",
         "prompt.md",
     ],

@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-use codex_apply_patch::APPLY_PATCH_TOOL_INSTRUCTIONS;
 use codex_core::protocol::AskForApproval;
 use codex_core::protocol::ENVIRONMENT_CONTEXT_OPEN_TAG;
 use codex_core::protocol::EventMsg;
@@ -148,22 +147,16 @@ async fn prompt_tools_are_consistent_across_requests() -> anyhow::Result<()> {
     ]);
     let body0 = req1.single_request().body_json();
 
-    let expected_instructions = if expected_tools_names.contains(&"apply_patch") {
-        base_instructions
-    } else {
-        [base_instructions, APPLY_PATCH_TOOL_INSTRUCTIONS.to_string()].join("\n")
-    };
-
     assert_eq!(
         base_instructions_text(&body0),
-        serde_json::json!(expected_instructions),
+        serde_json::json!(base_instructions),
     );
     assert_tool_names(&body0, &expected_tools_names);
 
     let body1 = req2.single_request().body_json();
     assert_eq!(
         base_instructions_text(&body1),
-        serde_json::json!(expected_instructions),
+        serde_json::json!(base_instructions),
     );
     assert_tool_names(&body1, &expected_tools_names);
 
