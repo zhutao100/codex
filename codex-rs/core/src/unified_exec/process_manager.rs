@@ -366,10 +366,8 @@ impl UnifiedExecProcessManager {
         let original_token_count = (omitted_preview_bytes == 0).then(|| approx_token_count(&text));
         let chunk_id = generate_chunk_id();
 
-        // After polling, refresh_process_state tells us whether the PTY is
-        // still alive or has exited and been removed from the store; we thread
-        // that through so the handler can tag TerminalInteraction with an
-        // appropriate process_id and exit_code.
+        // A returned process ID is also the handler's signal that an empty poll
+        // can still report a wait. An exited process only returns its result.
         let status = self
             .refresh_process_state(process_id.as_str(), &process)
             .await;

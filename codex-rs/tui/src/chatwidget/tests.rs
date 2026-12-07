@@ -3439,27 +3439,47 @@ async fn unified_exec_wait_before_streamed_agent_message_snapshot() {
 }
 
 #[tokio::test]
-async fn unified_exec_wait_status_header_updates_on_late_command_display() {
+async fn unified_exec_wait_status_follows_the_polled_process() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(None).await;
     chat.on_task_started(Some("turn-1".to_string()));
-    chat.unified_exec_processes.push(UnifiedExecProcessSummary {
-        key: "proc-1".to_string(),
-        call_id: "call-1".to_string(),
-        command_display: "sleep 5".to_string(),
-        recent_chunks: Vec::new(),
-    });
-
-    chat.on_terminal_interaction(TerminalInteractionEvent {
-        call_id: "call-1".to_string(),
-        process_id: "proc-1".to_string(),
-        stdin: String::new(),
-    });
+    begin_unified_exec_startup(&mut chat, "call-1", "proc-1", "sleep 3");
+    begin_unified_exec_startup(&mut chat, "call-2", "proc-2", "sleep 5");
+    terminal_interaction(&mut chat, "call-1", "proc-1", "");
+    terminal_interaction(&mut chat, "call-2", "proc-2", "");
 
     assert!(chat.active_cell.is_none());
     assert_eq!(
         chat.current_status_header,
         "Waiting for background terminal · sleep 5"
     );
+}
+
+#[tokio::test]
+async fn unified_exec_late_empty_poll_does_not_restore_waiting_status() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(None).await;
+    chat.on_task_started(Some("turn-1".into()));
+    let begin = begin_unified_exec_startup(&mut chat, "run", "proc-1", "sleep 1");
+    end_exec(&mut chat, begin, "", "", 0);
+
+    terminal_interaction(&mut chat, "run", "proc-1", "");
+    chat.handle_codex_event(Event {
+        id: "turn-1".into(),
+        msg: EventMsg::ProgressTrace(ProgressTraceEvent {
+            thread_id: ThreadId::new(),
+            turn_id: "turn-1".into(),
+            category: ProgressTraceCategory::Waiting,
+            state: codex_core::protocol::ProgressTraceState::Started,
+            label: Some("Waiting for background terminal".into()),
+            source: Some("unified_exec".into()),
+        }),
+    });
+
+    chat.add_ps_output();
+    let ps = drain_insert_history(&mut rx).pop().expect("/ps output");
+    assert!(lines_to_single_string(&ps).contains("No background terminals running."));
+    let status = chat.bottom_pane.status_widget().expect("running turn");
+    assert_eq!((status.header(), status.details()), ("Working", None));
+    assert!(chat.unified_exec_wait_streak.is_none());
 }
 
 #[tokio::test]

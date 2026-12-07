@@ -533,6 +533,7 @@ There are additional item-specific events:
 
 - `item/commandExecution/outputDelta` — streams stdout/stderr for the command; append deltas in order to render live output alongside `aggregatedOutput` in the final item.
   Final `commandExecution` items include parsed `commandActions`, `status`, `exitCode`, and `durationMs` so the UI can summarize what ran and whether it succeeded.
+- `item/commandExecution/terminalInteraction` reports nonempty stdin even when the write ends the process. Empty stdin indicates a poll that returned a live process ID; ignore it for a command that has already completed. An empty poll that observes exit emits no interaction and reports `waiting` / `completed` rather than `waiting` / `started` through `turn/progressTrace`.
 
 #### fileChange
 

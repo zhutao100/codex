@@ -247,10 +247,11 @@ impl ToolHandler for UnifiedExecHandler {
             }
             "write_stdin" => {
                 let args: WriteStdinArgs = parse_arguments(&arguments)?;
+                let process_id = args.session_id.to_string();
                 let response = manager
                     .write_stdin(
                         WriteStdinRequest {
-                            process_id: &args.session_id.to_string(),
+                            process_id: &process_id,
                             input: &args.chars,
                             yield_time_ms: args.yield_time_ms,
                             max_output_tokens: args.max_output_tokens,
@@ -262,35 +263,37 @@ impl ToolHandler for UnifiedExecHandler {
                         FunctionCallError::RespondToModel(format!("write_stdin failed: {err}"))
                     })?;
 
-                let interaction = TerminalInteractionEvent {
-                    call_id: response.event_call_id.clone(),
-                    process_id: args.session_id.to_string(),
-                    stdin: args.chars.clone(),
-                };
-                session
-                    .send_event(turn.as_ref(), EventMsg::TerminalInteraction(interaction))
-                    .await;
-                if args.chars.is_empty() {
+                let is_poll = args.chars.is_empty();
+                let still_waiting = is_poll && response.process_id.is_some();
+                // An empty poll describes a live wait. Actual input remains an interaction
+                // even if it caused the process to exit.
+                if !is_poll || still_waiting {
+                    let interaction = TerminalInteractionEvent {
+                        call_id: response.event_call_id.clone(),
+                        process_id: response.process_id.clone().unwrap_or(process_id),
+                        stdin: args.chars,
+                    };
                     session
-                        .emit_progress_trace(
-                            turn.as_ref(),
-                            ProgressTraceCategory::Waiting,
-                            ProgressTraceState::Started,
-                            Some("Waiting for background terminal".to_string()),
-                            Some("unified_exec"),
-                        )
-                        .await;
-                } else {
-                    session
-                        .emit_progress_trace(
-                            turn.as_ref(),
-                            ProgressTraceCategory::Waiting,
-                            ProgressTraceState::Completed,
-                            None,
-                            Some("unified_exec"),
-                        )
+                        .send_event(turn.as_ref(), EventMsg::TerminalInteraction(interaction))
                         .await;
                 }
+                let (state, label) = if still_waiting {
+                    (
+                        ProgressTraceState::Started,
+                        Some("Waiting for background terminal".to_string()),
+                    )
+                } else {
+                    (ProgressTraceState::Completed, None)
+                };
+                session
+                    .emit_progress_trace(
+                        turn.as_ref(),
+                        ProgressTraceCategory::Waiting,
+                        state,
+                        label,
+                        Some("unified_exec"),
+                    )
+                    .await;
 
                 response
             }

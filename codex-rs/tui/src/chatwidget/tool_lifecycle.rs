@@ -12,8 +12,17 @@ impl ChatWidget {
                 self.turn_progress_trace.drain(0..remove_count);
             }
         }
+        // TerminalInteraction owns the live wait display. The trace has no process ID
+        // and can arrive (or be replayed) after the terminal exits.
+        let label = if ev.category == ProgressTraceCategory::Waiting
+            && ev.source.as_deref() == Some("unified_exec")
+        {
+            None
+        } else {
+            ev.label
+        };
         self.bottom_pane
-            .record_progress_trace(ev.category, ev.state, ev.label);
+            .record_progress_trace(ev.category, ev.state, label);
     }
 
     pub(super) fn on_patch_apply_begin(&mut self, event: PatchApplyBeginEvent) {

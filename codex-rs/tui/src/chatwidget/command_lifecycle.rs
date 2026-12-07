@@ -48,23 +48,20 @@ impl ChatWidget {
         if !self.bottom_pane.is_task_running() {
             return;
         }
-        self.flush_answer_stream_with_separator();
         let command_display = self
             .unified_exec_processes
             .iter()
             .find(|process| process.key == ev.process_id)
             .map(|process| process.command_display.clone());
         if ev.stdin.is_empty() {
-            // Empty stdin means we are polling for background output.
-            // Surface this in the status header (single "waiting" surface) instead of the transcript.
+            // The exit watcher can remove the process before a poll notification arrives.
+            let Some(command) = &command_display else {
+                return;
+            };
+            self.flush_answer_stream_with_separator();
             self.bottom_pane.ensure_status_indicator();
             self.bottom_pane.set_interrupt_hint_visible(true);
-            let header = if let Some(command) = &command_display {
-                format!("Waiting for background terminal · {command}")
-            } else {
-                "Waiting for background terminal".to_string()
-            };
-            self.set_status_header(header);
+            let header = format!("Waiting for background terminal · {command}");
             match &mut self.unified_exec_wait_streak {
                 Some(wait) if wait.process_id == ev.process_id => {
                     wait.update_command_display(command_display);
@@ -79,8 +76,10 @@ impl ChatWidget {
                         Some(UnifiedExecWaitStreak::new(ev.process_id, command_display));
                 }
             }
+            self.set_status_header(header);
             self.request_redraw();
         } else {
+            self.flush_answer_stream_with_separator();
             if self
                 .unified_exec_wait_streak
                 .as_ref()

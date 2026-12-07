@@ -437,12 +437,23 @@ async fn model_makes_one_empty_poll_for_a_job_past_the_old_wait_limit() -> Resul
             service_tier: None,
         })
         .await?;
+    let mut wait_states = Vec::new();
     wait_for_event_with_timeout(
         &test.codex,
-        |event| matches!(event, EventMsg::TurnComplete(_)),
+        |event| {
+            match event {
+                EventMsg::TerminalInteraction(ev) => panic!("completed poll emitted {ev:?}"),
+                EventMsg::ProgressTrace(ev) if ev.source.as_deref() == Some("unified_exec") => {
+                    wait_states.push(ev.state);
+                }
+                _ => {}
+            }
+            matches!(event, EventMsg::TurnComplete(_))
+        },
         Duration::from_secs(45),
     )
     .await;
+    assert_eq!(wait_states, [ProgressTraceState::Completed]);
     let poll = finish
         .single_request()
         .function_call_output_text("poll")
