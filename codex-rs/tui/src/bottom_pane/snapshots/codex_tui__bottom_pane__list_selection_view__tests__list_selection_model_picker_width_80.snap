@@ -9,5 +9,5 @@ expression: "render_lines_with_width(&view, 80)"
                               quality and coding ability.                       
   2. gpt-5.1-codex-mini       Optimized for Codex. Cheaper, faster, but less    
                               capable.                                          
-  3. gpt-4.1-codex            Legacy model. Use when you need compatibility     
+  3. fixture-codex            Custom model. Use when you need compatibility     
                               with older automations.

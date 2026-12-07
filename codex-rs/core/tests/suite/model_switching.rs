@@ -224,7 +224,7 @@ async fn overlay_model_provider_routes_model_switch_between_providers() -> Resul
     let custom_model = "deepseek-v4-pro";
     let secondary_base_url = format!("{}/v1", secondary_server.uri());
     let mut builder = test_codex()
-        .with_model("gpt-4.1")
+        .with_model("fixture-main-model")
         .with_config(move |config| {
             config.model_providers.insert(
                 "deepseek".to_string(),
@@ -245,7 +245,7 @@ async fn overlay_model_provider_routes_model_switch_between_providers() -> Resul
             });
         });
     let test = builder.build(&primary_server).await?;
-    assert_eq!(test.session_configured.model, "gpt-4.1");
+    assert_eq!(test.session_configured.model, "fixture-main-model");
     assert_eq!(test.session_configured.model_provider_id, "openai");
 
     test.codex
@@ -258,7 +258,7 @@ async fn overlay_model_provider_routes_model_switch_between_providers() -> Resul
             cwd: test.cwd_path().to_path_buf(),
             approval_policy: AskForApproval::Never,
             sandbox_policy: SandboxPolicy::new_read_only_policy(),
-            model: "gpt-4.1".to_string(),
+            model: "fixture-main-model".to_string(),
             effort: test.config.model_reasoning_effort,
             summary: Some(ReasoningSummary::Auto),
             collaboration_mode: None,
@@ -308,7 +308,7 @@ async fn overlay_model_provider_routes_model_switch_between_providers() -> Resul
             approval_policy: None,
             sandbox_policy: None,
             windows_sandbox_level: None,
-            model: Some("gpt-4.1".to_string()),
+            model: Some("fixture-main-model".to_string()),
             effort: None,
             summary: None,
             collaboration_mode: None,
@@ -326,7 +326,7 @@ async fn overlay_model_provider_routes_model_switch_between_providers() -> Resul
             cwd: test.cwd_path().to_path_buf(),
             approval_policy: AskForApproval::Never,
             sandbox_policy: SandboxPolicy::new_read_only_policy(),
-            model: "gpt-4.1".to_string(),
+            model: "fixture-main-model".to_string(),
             effort: test.config.model_reasoning_effort,
             summary: Some(ReasoningSummary::Auto),
             collaboration_mode: None,
@@ -340,11 +340,11 @@ async fn overlay_model_provider_routes_model_switch_between_providers() -> Resul
     assert_eq!(primary_requests.len(), 2);
     assert_eq!(
         primary_requests[0].body_json()["model"].as_str(),
-        Some("gpt-4.1")
+        Some("fixture-main-model")
     );
     assert_eq!(
         primary_requests[1].body_json()["model"].as_str(),
-        Some("gpt-4.1")
+        Some("fixture-main-model")
     );
 
     let secondary_request = secondary_mock.single_request();

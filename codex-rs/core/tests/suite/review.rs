@@ -1012,7 +1012,7 @@ async fn review_uses_custom_review_model_from_config() {
     let codex_home = Arc::new(TempDir::new().unwrap());
     // Choose a review model different from the main model; ensure it is used.
     let codex = new_conversation_for_server(&server, codex_home.clone(), |cfg| {
-        cfg.model = Some("gpt-4.1".to_string());
+        cfg.model = Some("fixture-main-model".to_string());
         cfg.review_model = Some("gpt-5.1".to_string());
     })
     .await;
@@ -1069,7 +1069,7 @@ async fn review_model_provider_routes_delegate_only_to_secondary_provider() {
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_home(codex_home.clone())
         .with_config(move |cfg| {
-            cfg.model = Some("gpt-4.1".to_string());
+            cfg.model = Some("fixture-main-model".to_string());
             cfg.review_model = Some("external-reviewer".to_string());
             cfg.review_model_provider = Some("external-review".to_string());
             cfg.model_providers.insert(
@@ -1143,7 +1143,7 @@ async fn review_model_provider_routes_delegate_only_to_secondary_provider() {
     assert_eq!(primary_request.path(), "/v1/responses");
     assert_eq!(
         primary_request.body_json()["model"].as_str(),
-        Some("gpt-4.1")
+        Some("fixture-main-model")
     );
 
     let secondary_request = secondary_log.single_request();
@@ -1182,7 +1182,7 @@ async fn review_model_uses_overlay_model_provider_when_review_provider_unset() {
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_home(codex_home.clone())
         .with_config(move |cfg| {
-            cfg.model = Some("gpt-4.1".to_string());
+            cfg.model = Some("fixture-main-model".to_string());
             cfg.review_model = Some("external-reviewer".to_string());
             cfg.review_model_provider = None;
             cfg.model_providers.insert(
@@ -1268,7 +1268,7 @@ async fn review_model_uses_overlay_model_provider_when_review_provider_unset() {
     let primary_request = primary_log.single_request();
     assert_eq!(
         primary_request.body_json()["model"].as_str(),
-        Some("gpt-4.1")
+        Some("fixture-main-model")
     );
 
     let secondary_request = secondary_log.single_request();
@@ -1344,7 +1344,7 @@ async fn review_uses_session_model_when_review_model_unset() {
     let (server, request_log) = start_responses_server_with_sse(sse_raw, 1).await;
     let codex_home = Arc::new(TempDir::new().unwrap());
     let codex = new_conversation_for_server(&server, codex_home.clone(), |cfg| {
-        cfg.model = Some("gpt-4.1".to_string());
+        cfg.model = Some("fixture-main-model".to_string());
         cfg.review_model = None;
     })
     .await;
@@ -1377,7 +1377,7 @@ async fn review_uses_session_model_when_review_model_unset() {
     let request = request_log.single_request();
     assert_eq!(request.path(), "/v1/responses");
     let body = request.body_json();
-    assert_eq!(body["model"].as_str().unwrap(), "gpt-4.1");
+    assert_eq!(body["model"].as_str().unwrap(), "fixture-main-model");
 
     let _codex_home_guard = codex_home;
     server.verify().await;

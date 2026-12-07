@@ -1014,23 +1014,19 @@ async fn apply_patch_shell_command_failure_propagates_error_and_skips_diff() -> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case(ApplyPatchModelOutput::ShellViaHeredoc)]
 #[test_case(ApplyPatchModelOutput::ShellCommandViaHeredoc)]
-async fn apply_patch_function_accepts_lenient_heredoc_wrapped_patch(
-    model_output: ApplyPatchModelOutput,
-) -> Result<()> {
+async fn apply_patch_accepts_shell_heredoc(model_output: ApplyPatchModelOutput) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let harness = apply_patch_harness().await?;
 
-    let file_name = "lenient.txt";
-    let patch_inner =
-        format!("*** Begin Patch\n*** Add File: {file_name}\n+lenient\n*** End Patch\n");
-    let call_id = "apply-lenient";
-    mount_apply_patch(&harness, call_id, patch_inner.as_str(), "ok", model_output).await;
+    let file_name = "heredoc.txt";
+    let patch = format!("*** Begin Patch\n*** Add File: {file_name}\n+from shell\n*** End Patch\n");
+    mount_apply_patch(&harness, "apply-heredoc", &patch, "ok", model_output).await;
 
-    harness.submit("apply lenient heredoc patch").await?;
+    harness.submit("apply patch from a shell heredoc").await?;
 
     let new_file = harness.path(file_name);
-    assert_eq!(fs::read_to_string(new_file)?, "lenient\n");
+    assert_eq!(fs::read_to_string(new_file)?, "from shell\n");
     Ok(())
 }
 

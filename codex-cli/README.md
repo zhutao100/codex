@@ -494,7 +494,7 @@ In 2021, OpenAI released Codex, an AI system designed to generate code from natu
 <details>
 <summary>Which models are supported?</summary>
 
-Any model available with [Responses API](https://platform.openai.com/docs/api-reference/responses). The default is `o4-mini`, but pass `--model gpt-4.1` or set `model: gpt-4.1` in your config file to override.
+Use a model available to your account through the [Responses API](https://platform.openai.com/docs/api-reference/responses). Override the default with `--model <model-id>` or set `model` in your config file.
 
 </details>
 <details>

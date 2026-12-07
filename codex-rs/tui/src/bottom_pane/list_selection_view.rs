@@ -929,9 +929,9 @@ mod tests {
                 ..Default::default()
             },
             SelectionItem {
-                name: "gpt-4.1-codex".to_string(),
+                name: "fixture-codex".to_string(),
                 description: Some(
-                    "Legacy model. Use when you need compatibility with older automations."
+                    "Custom model. Use when you need compatibility with older automations."
                         .to_string(),
                 ),
                 dismiss_on_select: true,
@@ -1011,9 +1011,9 @@ mod tests {
                 ..Default::default()
             },
             SelectionItem {
-                name: "gpt-4.1-codex".to_string(),
+                name: "fixture-codex".to_string(),
                 description: Some(
-                    "Legacy model. Use when you need compatibility with older automations."
+                    "Custom model. Use when you need compatibility with older automations."
                         .to_string(),
                 ),
                 dismiss_on_select: true,

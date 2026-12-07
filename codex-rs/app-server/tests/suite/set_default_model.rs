@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const FIXTURE_MODEL: &str = "fixture-default-model";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_default_model_persists_overrides() -> Result<()> {
@@ -22,7 +23,7 @@ async fn set_default_model_persists_overrides() -> Result<()> {
     timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
 
     let params = SetDefaultModelParams {
-        model: Some("gpt-4.1".to_string()),
+        model: Some(FIXTURE_MODEL.to_string()),
         reasoning_effort: None,
     };
 
@@ -42,7 +43,7 @@ async fn set_default_model_persists_overrides() -> Result<()> {
 
     assert_eq!(
         ConfigToml {
-            model: Some("gpt-4.1".to_string()),
+            model: Some(FIXTURE_MODEL.to_string()),
             model_reasoning_effort: None,
             ..Default::default()
         },

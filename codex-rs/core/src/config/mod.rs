@@ -4051,7 +4051,7 @@ model = "gpt-5.1-codex"
 model_reasoning_effort = "medium"
 
 [profiles.dev]
-model = "gpt-4.1"
+model = "fixture-profile-model"
 "#,
         )
         .await?;
@@ -4071,7 +4071,7 @@ model = "gpt-4.1"
                 .profiles
                 .get("dev")
                 .and_then(|profile| profile.model.as_deref()),
-            Some("gpt-4.1"),
+            Some("fixture-profile-model"),
         );
 
         Ok(())

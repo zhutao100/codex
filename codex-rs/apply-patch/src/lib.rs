@@ -22,7 +22,7 @@ pub use standalone_executable::main;
 
 use crate::invocation::ExtractHeredocError;
 
-/// Detailed instructions for gpt-4.1 on how to use the `apply_patch` tool.
+/// Detailed instructions for using the `apply_patch` tool.
 pub const APPLY_PATCH_TOOL_INSTRUCTIONS: &str = include_str!("../apply_patch_tool_instructions.md");
 
 #[derive(Debug, Error, PartialEq)]
@@ -119,9 +119,7 @@ pub enum MaybeApplyPatchVerified {
 pub struct ApplyPatchAction {
     changes: HashMap<PathBuf, ApplyPatchFileChange>,
 
-    /// The raw patch argument that can be used with `apply_patch` as an exec
-    /// call. i.e., if the original arg was parsed in "lenient" mode with a
-    /// heredoc, this should be the value without the heredoc wrapper.
+    /// The patch body, without shell syntax, that can be passed to `apply_patch`.
     pub patch: String,
 
     /// The working directory that was used to resolve relative paths in the patch.
