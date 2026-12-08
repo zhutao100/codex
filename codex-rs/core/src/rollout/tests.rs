@@ -217,6 +217,43 @@ async fn review_checkpoint_delta_omits_unchanged_fields_and_requires_its_base() 
     Ok(())
 }
 
+#[tokio::test]
+async fn review_checkpoint_appends_only_to_an_exact_array_prefix() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let recorder = writable_recorder(file.path()).await?;
+    let expected = [
+        serde_json::json!({"prompt_frames": ["first frame"]}),
+        serde_json::json!({"prompt_frames": ["first frame", "next frame"]}),
+        serde_json::json!({"prompt_frames": ["edited frame", "next frame", "last frame"]}),
+        serde_json::json!({"prompt_frames": ["edited frame"]}),
+    ]
+    .map(RolloutItem::PostTurnCompletionReviewState);
+    recorder.record_items(&expected).await?;
+    recorder.shutdown().await?;
+
+    let raw = tokio::fs::read_to_string(file.path()).await?;
+    let encoded: Vec<serde_json::Value> = raw
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<_>>()?;
+    assert_eq!(
+        encoded[1]["payload"]["append"],
+        serde_json::json!({"prompt_frames":["next frame"]})
+    );
+    assert_eq!(raw.matches("first frame").count(), 1);
+    for row in &encoded[2..] {
+        assert!(row["payload"].get("append").is_none());
+        assert!(row["payload"]["fields"]["prompt_frames"].is_array());
+    }
+    let (items, _, errors) = RolloutRecorder::load_rollout_items(file.path()).await?;
+    assert_eq!(errors, 0);
+    assert_eq!(
+        serde_json::to_value(items)?,
+        serde_json::to_value(expected)?
+    );
+    Ok(())
+}
+
 #[test_case::test_case(false; "valid record without newline")]
 #[test_case::test_case(true; "partial UTF-8 record")]
 #[tokio::test]

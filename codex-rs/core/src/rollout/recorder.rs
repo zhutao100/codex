@@ -827,6 +827,8 @@ struct ReviewFieldChanges {
     clear: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     nested: BTreeMap<String, ReviewFieldChanges>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    append: BTreeMap<String, Vec<Value>>,
 }
 
 impl ReviewFieldChanges {
@@ -847,6 +849,13 @@ impl ReviewFieldChanges {
                         .nested
                         .insert(field.clone(), Self::between(previous, value));
                 }
+                (Some(Value::Array(previous)), Value::Array(value))
+                    if !previous.is_empty() && value.starts_with(previous) =>
+                {
+                    changes
+                        .append
+                        .insert(field.clone(), value[previous.len()..].to_vec());
+                }
                 _ => {
                     changes.fields.insert(field.clone(), value.clone());
                 }
@@ -861,6 +870,9 @@ impl ReviewFieldChanges {
         }
         for (field, changes) in self.nested {
             changes.apply(state.get_mut(&field)?.as_object_mut()?)?;
+        }
+        for (field, items) in self.append {
+            state.get_mut(&field)?.as_array_mut()?.extend(items);
         }
         state.extend(self.fields);
         Some(())
