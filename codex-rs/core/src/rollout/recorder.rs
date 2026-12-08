@@ -1,8 +1,10 @@
 //! Persist Codex session rollouts (.jsonl) so sessions can be replayed or inspected later.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::fs::{self};
 use std::io::Error as IoError;
+use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -10,10 +12,13 @@ use chrono::SecondsFormat;
 use codex_protocol::ThreadId;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::BaseInstructions;
+use serde_json::Map;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::FormatItem;
 use time::macros::format_description;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncSeekExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufWriter;
 use tokio::sync::mpsc::Sender;
@@ -346,10 +351,7 @@ impl RolloutRecorder {
                 )
             }
             RolloutRecorderParams::Resume { path } => (
-                tokio::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&path)
-                    .await?,
+                open_for_append(&path).await?,
                 path,
                 None,
                 config.model_provider_id.clone(),
@@ -453,9 +455,13 @@ impl RolloutRecorder {
 
     /// Decode review checkpoints in order before inspecting, slicing or rewriting a rollout.
     pub fn decoded_lines(text: &str) -> impl Iterator<Item = serde_json::Result<RolloutLine>> {
+        Self::decoded_records(text.as_bytes())
+    }
+
+    fn decoded_records(bytes: &[u8]) -> impl Iterator<Item = serde_json::Result<RolloutLine>> {
         let mut checkpoint = None;
-        text.lines().map(move |line| {
-            let mut line: RolloutLine = serde_json::from_str(line)?;
+        rollout_lines(bytes).map(move |line| {
+            let mut line: RolloutLine = serde_json::from_slice(line)?;
             match &mut line.item {
                 RolloutItem::PostTurnCompletionReviewState(state) => {
                     *state = ReviewCheckpoint::decode(&mut checkpoint, std::mem::take(state))
@@ -476,16 +482,17 @@ impl RolloutRecorder {
         path: &Path,
     ) -> std::io::Result<(Vec<RolloutItem>, Option<ThreadId>, usize)> {
         trace!("Resuming rollout from {path:?}");
-        let text = tokio::fs::read_to_string(path).await?;
-        if text.trim().is_empty() {
+        let bytes = tokio::fs::read(path).await?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
             return Err(IoError::other("empty session file"));
         }
 
         let mut items: Vec<RolloutItem> = Vec::new();
         let mut thread_id: Option<ThreadId> = None;
         let mut parse_errors = 0usize;
-        for (line, decoded) in text.lines().zip(Self::decoded_lines(&text)) {
-            if line.trim().is_empty() {
+        // A torn UTF-8 sequence invalidates its record, not the entire rollout.
+        for (line, decoded) in rollout_lines(&bytes).zip(Self::decoded_records(&bytes)) {
+            if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
             match decoded {
@@ -553,11 +560,15 @@ impl RolloutRecorder {
         path: &Path,
         remove_interrupted_abort: bool,
     ) -> std::io::Result<bool> {
-        let text = tokio::fs::read_to_string(path).await?;
+        let bytes = tokio::fs::read(path).await?;
         let mut kept_lines = Vec::new();
         let mut changed = false;
 
-        for line in text.lines() {
+        for line in rollout_lines(&bytes) {
+            let Ok(line) = std::str::from_utf8(line) else {
+                changed = true;
+                continue;
+            };
             if line.trim().is_empty() {
                 changed = true;
                 continue;
@@ -794,7 +805,7 @@ async fn rollout_writer(
 
 struct JsonlWriter {
     file: BufWriter<tokio::fs::File>,
-    review_checkpoint: Option<(Uuid, serde_json::Map<String, Value>)>,
+    review_checkpoint: Option<(Uuid, Map<String, Value>)>,
 }
 
 /// Each writer (and each history reset) starts with a full checkpoint. A delta
@@ -804,16 +815,60 @@ struct ReviewCheckpoint {
     checkpoint_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<Uuid>,
-    fields: serde_json::Map<String, Value>,
+    #[serde(flatten)]
+    changes: ReviewFieldChanges,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ReviewFieldChanges {
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    fields: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clear: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    nested: BTreeMap<String, ReviewFieldChanges>,
+}
+
+impl ReviewFieldChanges {
+    fn between(prior: &Map<String, Value>, state: &Map<String, Value>) -> Self {
+        let mut changes = Self {
+            clear: prior
+                .keys()
+                .filter(|field| !state.contains_key(*field))
+                .cloned()
+                .collect(),
+            ..Self::default()
+        };
+        for (field, value) in state {
+            match (prior.get(field), value) {
+                (Some(previous), value) if previous == value => {}
+                (Some(Value::Object(previous)), Value::Object(value)) => {
+                    changes
+                        .nested
+                        .insert(field.clone(), Self::between(previous, value));
+                }
+                _ => {
+                    changes.fields.insert(field.clone(), value.clone());
+                }
+            }
+        }
+        changes
+    }
+
+    fn apply(self, state: &mut Map<String, Value>) -> Option<()> {
+        for field in self.clear {
+            state.remove(&field);
+        }
+        for (field, changes) in self.nested {
+            changes.apply(state.get_mut(&field)?.as_object_mut()?)?;
+        }
+        state.extend(self.fields);
+        Some(())
+    }
 }
 
 impl ReviewCheckpoint {
-    fn decode(
-        previous: &mut Option<(Uuid, serde_json::Map<String, Value>)>,
-        value: Value,
-    ) -> Option<Value> {
+    fn decode(previous: &mut Option<(Uuid, Map<String, Value>)>, value: Value) -> Option<Value> {
         let prior = previous.take();
         if value.get("checkpoint_id").is_none() {
             return Some(value);
@@ -828,10 +883,7 @@ impl ReviewCheckpoint {
         } else {
             Default::default()
         };
-        for field in checkpoint.clear {
-            state.remove(&field);
-        }
-        state.extend(checkpoint.fields);
+        checkpoint.changes.apply(&mut state)?;
         *previous = Some((checkpoint.checkpoint_id, state.clone()));
         Some(Value::Object(state))
     }
@@ -856,31 +908,26 @@ impl JsonlWriter {
         let encoded;
         let rollout_item = match rollout_item {
             RolloutItem::PostTurnCompletionReviewState(Value::Object(state)) => {
-                let checkpoint_id = Uuid::new_v4();
-                let mut checkpoint = ReviewCheckpoint {
-                    checkpoint_id,
-                    base: None,
-                    fields: Default::default(),
-                    clear: Vec::new(),
-                };
-                if let Some((id, prior)) = &self.review_checkpoint {
+                let (base, changes) = if let Some((id, prior)) = &self.review_checkpoint {
                     if prior == state {
                         return Ok(());
                     }
-                    checkpoint.base = Some(*id);
-                    checkpoint.fields = state
-                        .iter()
-                        .filter(|(field, value)| prior.get(*field) != Some(*value))
-                        .map(|(field, value)| (field.clone(), value.clone()))
-                        .collect();
-                    checkpoint.clear = prior
-                        .keys()
-                        .filter(|field| !state.contains_key(*field))
-                        .cloned()
-                        .collect();
+                    (Some(*id), ReviewFieldChanges::between(prior, state))
                 } else {
-                    checkpoint.fields = state.clone();
-                }
+                    (
+                        None,
+                        ReviewFieldChanges {
+                            fields: state.clone(),
+                            ..ReviewFieldChanges::default()
+                        },
+                    )
+                };
+                let checkpoint_id = Uuid::new_v4();
+                let checkpoint = ReviewCheckpoint {
+                    checkpoint_id,
+                    base,
+                    changes,
+                };
                 encoded =
                     RolloutItem::PostTurnCompletionReviewState(serde_json::to_value(checkpoint)?);
                 self.review_checkpoint = Some((checkpoint_id, state.clone()));
@@ -913,6 +960,29 @@ impl JsonlWriter {
         self.file.write_all(json.as_bytes()).await?;
         Ok(())
     }
+}
+
+async fn open_for_append(path: &Path) -> std::io::Result<tokio::fs::File> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(path)
+        .await?;
+    if file.metadata().await?.len() != 0 {
+        file.seek(SeekFrom::End(-1)).await?;
+        if file.read_u8().await? != b'\n' {
+            // Preserve the old tail, but never append a new checkpoint to it.
+            file.write_all(b"\n").await?;
+            file.flush().await?;
+        }
+    }
+    Ok(file)
+}
+
+fn rollout_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
 }
 
 fn is_custom_control_event(ev: &EventMsg) -> bool {

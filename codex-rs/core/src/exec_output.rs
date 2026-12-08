@@ -152,11 +152,21 @@ impl OutputStore {
             let mut count = 0;
             let mut last = 0;
             while let Some(entry) = entries.next_entry().await? {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                let number = short_locator(name);
+                if (number.is_none() && Uuid::parse_str(name).is_err())
+                    || !entry.file_type().await?.is_dir()
+                {
+                    continue;
+                }
                 count += 1;
                 if count == SESSION_ARTIFACTS {
                     return Ok(Err("session retention limit"));
                 }
-                if let Some(number) = entry.file_name().to_str().and_then(short_locator) {
+                if let Some(number) = number {
                     last = last.max(number);
                 }
             }
@@ -201,6 +211,26 @@ fn short_locator(id: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[tokio::test]
+    async fn finder_metadata_does_not_use_an_artifact_slot() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let thread = ThreadId::new();
+        let store = OutputStore::default();
+        let catalog = exec_catalog(home.path(), "exec-outputs", thread);
+        fs::create_dir_all(&catalog)?;
+        fs::write(catalog.join(".DS_Store"), b"metadata")?;
+        for i in 0..SESSION_ARTIFACTS - 1 {
+            fs::create_dir(catalog.join(Uuid::from_u128(i as u128).to_string()))?;
+        }
+
+        let _last = store.open(home.path(), thread, false).await.unwrap();
+        assert_eq!(
+            store.open(home.path(), thread, false).await.unwrap_err(),
+            "session retention limit"
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn short_write_then_disk_full_reopens_only_the_written_prefix() -> anyhow::Result<()> {

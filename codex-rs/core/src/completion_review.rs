@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::compact::InitialContextInjection;
 use crate::context_manager::estimate_item_token_count;
+use crate::instructions::UserInstructions;
 use crate::session::RegularTaskSettings;
 use codex_protocol::models::DeveloperInstructions;
 use codex_protocol::models::ResponseInputItem;
@@ -231,10 +232,93 @@ pub(crate) enum ReviewInputInstallation {
     Recorded,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InputContextProjection {
     pub(crate) items: Vec<ResponseItem>,
     pub(crate) reference: TurnContextItem,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReferenceInstruction {
+    UserInstructions,
+    DeveloperInstructions,
+}
+
+impl ReferenceInstruction {
+    fn render(self, reference: &TurnContextItem) -> Option<ResponseItem> {
+        match self {
+            Self::UserInstructions => Some(
+                UserInstructions {
+                    directory: reference.cwd.to_string_lossy().into_owned(),
+                    text: reference.user_instructions.clone()?,
+                }
+                .into(),
+            ),
+            Self::DeveloperInstructions => {
+                Some(DeveloperInstructions::new(reference.developer_instructions.clone()?).into())
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedContextItem<T> {
+    Instruction(ReferenceInstruction),
+    Item(T),
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedInputContext<T, R> {
+    items: Vec<SavedContextItem<T>>,
+    reference: R,
+}
+
+impl Serialize for InputContextProjection {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Only alias an exact render from the frozen reference, never a
+        // settings diff or a contextual item which merely contains the text.
+        let instructions = [
+            ReferenceInstruction::UserInstructions,
+            ReferenceInstruction::DeveloperInstructions,
+        ]
+        .map(|source| (source, source.render(&self.reference)));
+        let items = self
+            .items
+            .iter()
+            .map(|item| {
+                instructions
+                    .iter()
+                    .find(|(_, rendered)| rendered.as_ref() == Some(item))
+                    .map_or(SavedContextItem::Item(item), |(source, _)| {
+                        SavedContextItem::Instruction(*source)
+                    })
+            })
+            .collect();
+        SavedInputContext {
+            items,
+            reference: &self.reference,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for InputContextProjection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let SavedInputContext { items, reference } =
+            SavedInputContext::<ResponseItem, TurnContextItem>::deserialize(deserializer)?;
+        let items = items
+            .into_iter()
+            .map(|item| match item {
+                SavedContextItem::Instruction(source) => source
+                    .render(&reference)
+                    .ok_or_else(|| serde::de::Error::custom("missing referenced instructions")),
+                SavedContextItem::Item(item) => Ok(item),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { items, reference })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

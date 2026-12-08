@@ -25,6 +25,7 @@ use crate::rollout::list::ThreadsPage;
 use crate::rollout::list::get_threads;
 use crate::rollout::list::read_head_for_summary;
 use crate::rollout::recorder::RolloutRecorder;
+use crate::rollout::recorder::RolloutRecorderParams;
 use crate::rollout::rollout_date_parts;
 use anyhow::Result;
 use codex_protocol::ThreadId;
@@ -180,8 +181,14 @@ async fn review_checkpoint_delta_omits_unchanged_fields_and_requires_its_base() 
     let file = tempfile::NamedTempFile::new()?;
     let recorder = writable_recorder(file.path()).await?;
     let first = serde_json::json!({"request_frame": "large text", "attempt": "reserved"});
-    let second = serde_json::json!({"request_frame": "large text", "handoff": null});
-    let third = serde_json::json!({"request_frame": "large text", "handoff": "ready"});
+    let second = serde_json::json!({
+        "request_frame": "large text",
+        "handoff": {"advisory": "large advisory", "owner": "pending"}
+    });
+    let third = serde_json::json!({
+        "request_frame": "large text",
+        "handoff": {"advisory": "large advisory", "ready": null}
+    });
     recorder
         .record_items(
             &[first, second, third.clone()].map(RolloutItem::PostTurnCompletionReviewState),
@@ -191,7 +198,9 @@ async fn review_checkpoint_delta_omits_unchanged_fields_and_requires_its_base() 
 
     let raw = tokio::fs::read_to_string(file.path()).await?;
     assert_eq!(raw.matches("large text").count(), 1);
+    assert_eq!(raw.matches("large advisory").count(), 1);
     assert!(raw.contains(r#""clear":["attempt"]"#));
+    assert!(raw.contains(r#""clear":["owner"]"#));
     let loaded = RolloutRecorder::decoded_lines(&raw).last().unwrap()?;
     assert!(
         matches!(loaded.item, RolloutItem::PostTurnCompletionReviewState(state) if state == third)
@@ -205,6 +214,52 @@ async fn review_checkpoint_delta_omits_unchanged_fields_and_requires_its_base() 
         loaded.item,
         RolloutItem::PostTurnCompletionReviewState(serde_json::Value::Null)
     ));
+    Ok(())
+}
+
+#[test_case::test_case(false; "valid record without newline")]
+#[test_case::test_case(true; "partial UTF-8 record")]
+#[tokio::test]
+async fn resumed_writer_separates_new_checkpoints_from_an_unterminated_tail(
+    partial: bool,
+) -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let path = file.path();
+    let previous = serde_json::json!({"version": 2, "old_owner": "caf\u{e9}"});
+    let mut tail = serde_json::to_vec(&RolloutLine {
+        timestamp: String::new(),
+        item: RolloutItem::PostTurnCompletionReviewState(previous.clone()),
+    })?;
+    if partial {
+        tail.truncate(tail.iter().position(|&byte| byte == 0xc3).unwrap() + 1);
+    }
+    tokio::fs::write(path, &tail).await?;
+    let (_, context) = crate::session::tests::make_session_and_context().await;
+    let recorder = RolloutRecorder::new(
+        &context.config,
+        RolloutRecorderParams::Resume {
+            path: path.to_path_buf(),
+        },
+        None,
+        None,
+    )
+    .await?;
+    let first = serde_json::json!({"version": 2, "turn": "new"});
+    let second = serde_json::json!({"version": 2, "turn": "new", "consumed": true});
+    let states = [first, second].map(RolloutItem::PostTurnCompletionReviewState);
+    recorder.record_items(&states).await?;
+    recorder.shutdown().await?;
+    let (items, _, errors) = RolloutRecorder::load_rollout_items(path).await?;
+    assert_eq!(errors, usize::from(partial));
+    let expected = (!partial)
+        .then_some(RolloutItem::PostTurnCompletionReviewState(previous))
+        .into_iter()
+        .chain(states)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        serde_json::to_value(items)?,
+        serde_json::to_value(expected)?
+    );
     Ok(())
 }
 

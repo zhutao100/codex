@@ -76,30 +76,32 @@ pub(crate) async fn register(ctx: &UnifiedExecContext) -> io::Result<Arc<Backgro
         let dir = catalog(ctx.session.as_ref(), ctx.turn.as_ref());
         tokio::fs::create_dir_all(&dir).await?;
         let mut entries = tokio::fs::read_dir(&dir).await?;
-        for _ in 0..MAX_JOBS_PER_SESSION {
-            if entries.next_entry().await?.is_none() {
-                let id = Uuid::now_v7();
-                let path = dir.join(format!("{id}.json"));
-                let record = JobRecord {
-                    id,
-                    owner: ctx.turn.sub_id.clone(),
-                    call_id: ctx.call_id.clone(),
-                    outcome: None,
-                    admitted: false,
-                    superseded: false,
-                    discarded: false,
-                };
-                publish(&path, &record).await?;
-                let job = Arc::new(BackgroundJob {
-                    path,
-                    record: Mutex::new(record),
-                    changed: Notify::new(),
-                });
-                jobs.push(Arc::clone(&job));
-                return Ok(job);
+        let mut count = 0;
+        while next_job_record(&mut entries).await?.is_some() {
+            count += 1;
+            if count == MAX_JOBS_PER_SESSION {
+                return Err(io::Error::other("session job catalog is full"));
             }
         }
-        Err(io::Error::other("session job catalog is full"))
+        let id = Uuid::now_v7();
+        let path = dir.join(format!("{id}.json"));
+        let record = JobRecord {
+            id,
+            owner: ctx.turn.sub_id.clone(),
+            call_id: ctx.call_id.clone(),
+            outcome: None,
+            admitted: false,
+            superseded: false,
+            discarded: false,
+        };
+        publish(&path, &record).await?;
+        let job = Arc::new(BackgroundJob {
+            path,
+            record: Mutex::new(record),
+            changed: Notify::new(),
+        });
+        jobs.push(Arc::clone(&job));
+        Ok(job)
     })
     .await
     .unwrap_or_else(|_| {
@@ -108,6 +110,21 @@ pub(crate) async fn register(ctx: &UnifiedExecContext) -> io::Result<Arc<Backgro
             "registering job timed out",
         ))
     })
+}
+
+async fn next_job_record(entries: &mut tokio::fs::ReadDir) -> io::Result<Option<PathBuf>> {
+    while let Some(entry) = entries.next_entry().await? {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+            && entry.file_type().await?.is_file()
+        {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
 }
 
 fn catalog(session: &Session, turn: &TurnContext) -> PathBuf {
@@ -423,13 +440,10 @@ pub(crate) async fn reconcile(
         let mut items = Vec::new();
         let mut resumed_job = false;
         for _ in 0..MAX_JOBS_PER_SESSION {
-            let Some(entry) = entries.next_entry().await? else {
+            let Some(path) = next_job_record(&mut entries).await? else {
                 break;
             };
-            if entry.path().extension().and_then(std::ffi::OsStr::to_str) != Some("json") {
-                continue;
-            }
-            let Ok(record) = load(&entry.path()).await else {
+            let Ok(record) = load(&path).await else {
                 continue;
             };
             // The stable job acknowledgment in the surviving request tail
@@ -475,6 +489,38 @@ mod tests {
             superseded: false,
             discarded: false,
         }
+    }
+
+    #[tokio::test]
+    async fn finder_metadata_does_not_use_a_job_slot() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let (session, mut turn) = crate::session::tests::make_session_and_context().await;
+        Arc::make_mut(&mut turn.config).codex_home = home.path().to_path_buf();
+        let rollout = home.path().join("rollout.jsonl");
+        let file = tokio::fs::File::create(&rollout).await?;
+        *session.services.rollout.lock().await = Some(
+            crate::rollout::RolloutRecorder::with_file_for_test(file, &rollout),
+        );
+        let dir = catalog(&session, &turn);
+        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::write(dir.join(".DS_Store"), b"metadata").await?;
+        for i in 0..MAX_JOBS_PER_SESSION - 1 {
+            let id = Uuid::from_u128(i as u128);
+            publish(&dir.join(format!("{id}.json")), &record(id)).await?;
+        }
+
+        let ctx = UnifiedExecContext::new(Arc::new(session), Arc::new(turn), "test".into());
+        let _last = register(&ctx).await?;
+        assert_eq!(
+            register(&ctx).await.unwrap_err().to_string(),
+            "session job catalog is full"
+        );
+        let mut entries = tokio::fs::read_dir(dir).await?;
+        for _ in 0..MAX_JOBS_PER_SESSION {
+            assert!(next_job_record(&mut entries).await?.is_some());
+        }
+        assert!(next_job_record(&mut entries).await?.is_none());
+        Ok(())
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 use super::*;
 use crate::completion_review::CompletionReviewReservationError;
 use crate::completion_review::CompletionReviewState;
+use crate::completion_review::InputContextProjection;
 use crate::completion_review::ReviewAdvice;
 use crate::completion_review::ReviewHandoffDisposition;
 use crate::completion_review::ReviewInputInstallation;
@@ -9,6 +10,7 @@ use crate::completion_review::ReviewPromptFrames;
 use crate::completion_review::ReviewRequestFrame;
 use crate::completion_review::ReviewSampling;
 use crate::completion_review::ReviewSamplingInput;
+use crate::instructions::UserInstructions;
 use crate::tasks::RegularTask;
 use codex_protocol::models::ResponseInputItem;
 use core_test_support::responses::WebSocketConnectionConfig;
@@ -19,6 +21,34 @@ use core_test_support::responses::start_websocket_server_with_headers;
 use core_test_support::skip_if_no_network_unless_localhost;
 use pretty_assertions::assert_eq;
 use tokio::sync::Notify;
+
+#[tokio::test]
+async fn prepared_context_shares_only_exact_instruction_items() -> anyhow::Result<()> {
+    let (_, context) = make_session_and_context().await;
+    let mut reference = context.to_turn_context_item();
+    reference.user_instructions = Some("Frozen project instructions".into());
+    reference.developer_instructions = Some("Frozen developer instructions".into());
+    let projection = InputContextProjection {
+        items: vec![
+            UserInstructions {
+                directory: reference.cwd.to_string_lossy().into_owned(),
+                text: "Frozen project instructions".into(),
+            }
+            .into(),
+            DeveloperInstructions::new("Frozen developer instructions").into(),
+            DeveloperInstructions::new("Other context").into(),
+        ],
+        reference,
+    };
+    let saved = serde_json::to_string(&projection)?;
+    assert_eq!(saved.matches("Frozen project instructions").count(), 1);
+    assert_eq!(saved.matches("Frozen developer instructions").count(), 1);
+    assert_eq!(
+        serde_json::from_str::<InputContextProjection>(&saved)?,
+        projection,
+    );
+    Ok(())
+}
 
 #[test_case::test_case(vec![], 0; "empty history")]
 #[test_case::test_case(vec![assistant_message("local compacted summary")], 0; "assistant only history")]
