@@ -440,7 +440,6 @@ async fn schema_checkpoint_defers_steering_and_keeps_jointly_admitted_apps(
     cut: SteeringCut,
 ) -> anyhow::Result<()> {
     use codex_protocol::protocol::RolloutItem;
-    use codex_protocol::protocol::RolloutLine;
     use serde_json::json;
     skip_if_no_network_unless_localhost!(Ok(()));
     let receipt = matches!(
@@ -603,9 +602,12 @@ async fn schema_checkpoint_defers_steering_and_keeps_jointly_admitted_apps(
     let truncate_after = |predicate: &dyn Fn(&RolloutItem) -> bool| -> anyhow::Result<()> {
         let raw = std::fs::read_to_string(&path)?;
         let mut end = 0;
-        for line in raw.split_inclusive('\n') {
+        for (line, decoded) in raw
+            .split_inclusive('\n')
+            .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+        {
             end += line.len();
-            if predicate(&serde_json::from_str::<RolloutLine>(line)?.item) {
+            if predicate(&decoded?.item) {
                 std::fs::write(&path, &raw[..end])?;
                 return Ok(());
             }
@@ -1128,7 +1130,6 @@ async fn assert_pending_input_after_compaction(
 
     if remote_v2 {
         use codex_protocol::protocol::RolloutItem;
-        use codex_protocol::protocol::RolloutLine;
         codex.submit(Op::Shutdown).await?;
         wait_for_event(&codex, |e| matches!(e, EventMsg::ShutdownComplete)).await;
         let path = test
@@ -1140,9 +1141,12 @@ async fn assert_pending_input_after_compaction(
         let (mut accepted, mut installed, mut continued) = (None, None, None);
         let mut marker = None;
         let mut end = 0;
-        for line in rollout.split_inclusive('\n') {
+        for (line, decoded) in rollout
+            .split_inclusive('\n')
+            .zip(codex_core::RolloutRecorder::decoded_lines(&rollout))
+        {
             end += line.len();
-            match serde_json::from_str::<RolloutLine>(line)?.item {
+            match decoded?.item {
                 RolloutItem::PostTurnCompletionReviewState(state)
                     if accepted.is_none()
                         && state["pending_inputs"].as_array().is_some_and(|items| {
@@ -1230,8 +1234,8 @@ async fn assert_pending_input_after_compaction(
                 // Earlier hosts had no standing barrier; some wrote a false per-input
                 // flag for a steer first accepted after installation.
                 let mut legacy = Vec::new();
-                for line in prefix.lines() {
-                    let mut record: Value = serde_json::from_str(line)?;
+                for line in codex_core::RolloutRecorder::decoded_lines(prefix) {
+                    let mut record = serde_json::to_value(line?)?;
                     if let Some(obj) = record["payload"].as_object_mut() {
                         obj.remove("awaiting_compact_followup");
                     }
@@ -1338,14 +1342,13 @@ async fn assert_pending_input_after_compaction(
             resumed.codex.submit(Op::Shutdown).await?;
             wait_for_event(&resumed.codex, |e| matches!(e, EventMsg::ShutdownComplete)).await;
             let amended = std::fs::read_to_string(path)?;
-            let snapshot = amended
-                .lines()
-                .rev()
-                .filter_map(|l| serde_json::from_str::<RolloutLine>(l).ok())
-                .find_map(|l| match l.item {
+            let snapshot = codex_core::RolloutRecorder::decoded_lines(&amended)
+                .filter_map(Result::ok)
+                .filter_map(|l| match l.item {
                     RolloutItem::PostTurnCompletionReviewState(s) => Some(s),
                     _ => None,
                 })
+                .last()
                 .context("consumed request snapshot")?;
             let consumed = snapshot["request_frame"]["current_user_messages"]
                 .as_array()

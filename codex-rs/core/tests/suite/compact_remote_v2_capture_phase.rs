@@ -87,9 +87,12 @@ async fn admitted_prompt_crossing_the_trigger_is_not_compacted_on_restart() -> R
     let mut cuts = Vec::new();
     let mut prepared = false;
     let mut offset = 0;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         offset += line.len();
-        match serde_json::from_str::<RolloutLine>(line)?.item {
+        match decoded?.item {
             RolloutItem::PostTurnCompletionReviewState(s)
                 if s["unsampled_fresh_model"] == "gpt-5.1" =>
             {
@@ -194,9 +197,12 @@ async fn completed_notes_item_goes_directly_to_compact_after_disconnect() -> Res
     let path = original.codex.rollout_path().unwrap();
     let raw = std::fs::read_to_string(&path)?;
     let mut cut = 0;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         cut += line.len();
-        if matches!(serde_json::from_str::<RolloutLine>(line)?.item, RolloutItem::ResponseItem(ResponseItem::Message {content,..}) if matches!(&content[..], [ContentItem::OutputText{text,..}] if text == NOTES))
+        if matches!(decoded?.item, RolloutItem::ResponseItem(ResponseItem::Message {content,..}) if matches!(&content[..], [ContentItem::OutputText{text,..}] if text == NOTES))
         {
             break;
         }
@@ -329,9 +335,12 @@ async fn tagged_notes_own_only_same_response_calls_and_replay_legacy_shell_pairi
     let mut offset = 0;
     let mut claims = 0;
     let mut tagged_call_cut = None;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         offset += line.len();
-        let v: Value = serde_json::from_str(line)?;
+        let v: Value = serde_json::to_value(decoded?)?;
         let p = &v["payload"];
         match (v["type"].as_str(), p["type"].as_str()) {
             (Some("response_item"), Some("local_shell_call")) => {
@@ -605,9 +614,12 @@ async fn recovered_helpers_use_source_policy_and_only_unspent_notes_responses(
     let (mut marker, mut first, mut rejected, mut exhausted, mut receipt) =
         (None, None, None, None, None);
     let (mut custom_call, mut custom_rejected) = (None, None);
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         offset += line.len();
-        match serde_json::from_str::<RolloutLine>(line)?.item {
+        match decoded?.item {
             RolloutItem::ResponseItem(ResponseItem::Message { content, .. }) if matches!(&content[..], [ContentItem::InputText {text}] if text.starts_with("<AUTO_COMPACT_WORK_NOTES_REQUEST>")) => {
                 marker = Some(offset)
             }

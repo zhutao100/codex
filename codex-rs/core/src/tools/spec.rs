@@ -921,7 +921,7 @@ fn create_read_exec_output_tool() -> ToolSpec {
             "artifact".to_owned(),
             JsonSchema::String {
                 description: Some(
-                    "Artifact locator from exec_command, write_stdin, or shell output.".into(),
+                    "Short artifact ID from exec_command, write_stdin, or shell output.".into(),
                 ),
             },
         ),

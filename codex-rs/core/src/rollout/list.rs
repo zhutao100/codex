@@ -591,7 +591,8 @@ async fn read_head_summary(path: &Path, head_limit: usize) -> io::Result<HeadTai
             | RolloutItem::ToolOutputPolicy { .. }
             | RolloutItem::SampledInstructions { .. }
             | RolloutItem::TokenUsageContext { .. }
-            | RolloutItem::PostTurnCompletionReviewState(_) => {
+            | RolloutItem::PostTurnCompletionReviewState(_)
+            | RolloutItem::PostTurnCompletionReviewDelegate { .. } => {
                 // Not included in `head`; skip.
             }
             RolloutItem::Compacted(_) => {
@@ -656,6 +657,7 @@ async fn read_head_records(path: &Path, limit: usize) -> io::Result<Vec<serde_js
                 | RolloutItem::SampledInstructions { .. }
                 | RolloutItem::TokenUsageContext { .. }
                 | RolloutItem::PostTurnCompletionReviewState(_)
+                | RolloutItem::PostTurnCompletionReviewDelegate { .. }
                 | RolloutItem::EventMsg(_) => {}
             }
         }

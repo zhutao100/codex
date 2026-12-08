@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 use tracing::info;
 use tracing::trace;
 use tracing::warn;
+use uuid::Uuid;
 
 use super::ARCHIVED_SESSIONS_SUBDIR;
 use super::SESSIONS_SUBDIR;
@@ -450,6 +451,27 @@ impl RolloutRecorder {
             .map_err(|e| IoError::other(format!("failed waiting for rollout flush: {e}")))?
     }
 
+    /// Decode review checkpoints in order before inspecting, slicing or rewriting a rollout.
+    pub fn decoded_lines(text: &str) -> impl Iterator<Item = serde_json::Result<RolloutLine>> {
+        let mut checkpoint = None;
+        text.lines().map(move |line| {
+            let mut line: RolloutLine = serde_json::from_str(line)?;
+            match &mut line.item {
+                RolloutItem::PostTurnCompletionReviewState(state) => {
+                    *state = ReviewCheckpoint::decode(&mut checkpoint, std::mem::take(state))
+                        .unwrap_or_else(|| {
+                            warn!("completion review checkpoint has no matching base");
+                            Value::Null
+                        });
+                }
+                RolloutItem::Compacted(_)
+                | RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_)) => checkpoint = None,
+                _ => {}
+            }
+            Ok(line)
+        })
+    }
+
     pub(crate) async fn load_rollout_items(
         path: &Path,
     ) -> std::io::Result<(Vec<RolloutItem>, Option<ThreadId>, usize)> {
@@ -462,21 +484,11 @@ impl RolloutRecorder {
         let mut items: Vec<RolloutItem> = Vec::new();
         let mut thread_id: Option<ThreadId> = None;
         let mut parse_errors = 0usize;
-        for line in text.lines() {
+        for (line, decoded) in text.lines().zip(Self::decoded_lines(&text)) {
             if line.trim().is_empty() {
                 continue;
             }
-            let v: Value = match serde_json::from_str(line) {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!("failed to parse line as JSON: {line:?}, error: {e}");
-                    parse_errors = parse_errors.saturating_add(1);
-                    continue;
-                }
-            };
-
-            // Parse the rollout line structure
-            match serde_json::from_value::<RolloutLine>(v.clone()) {
+            match decoded {
                 Ok(rollout_line) => match rollout_line.item {
                     RolloutItem::SessionMeta(session_meta_line) => {
                         // Use the FIRST SessionMeta encountered in the file as the canonical
@@ -496,9 +508,13 @@ impl RolloutRecorder {
                         items.push(RolloutItem::TurnContext(item));
                     }
                     RolloutItem::PostTurnCompletionReviewState(item) => {
+                        if item.is_null() {
+                            parse_errors = parse_errors.saturating_add(1);
+                        }
                         items.push(RolloutItem::PostTurnCompletionReviewState(item));
                     }
                     item @ (RolloutItem::ToolOutputPolicy { .. }
+                    | RolloutItem::PostTurnCompletionReviewDelegate { .. }
                     | RolloutItem::ContextSeed { .. }
                     | RolloutItem::SampledInstructions { .. }
                     | RolloutItem::TokenUsageContext { .. }) => {
@@ -572,6 +588,7 @@ impl RolloutRecorder {
             if matches!(
                 item,
                 RolloutItem::PostTurnCompletionReviewState(_)
+                    | RolloutItem::PostTurnCompletionReviewDelegate { .. }
                     | RolloutItem::ToolOutputPolicy { .. }
                     | RolloutItem::SampledInstructions { .. }
                     | RolloutItem::TokenUsageContext { .. }
@@ -699,8 +716,7 @@ async fn rollout_writer(
 ) -> std::io::Result<()> {
     let mut writer = JsonlWriter {
         file: BufWriter::new(file),
-        last_flushed_completion_review_state: None,
-        pending_completion_review_state: None,
+        review_checkpoint: None,
     };
     if let Some(builder) = state_builder.as_mut() {
         builder.rollout_path = rollout_path.clone();
@@ -778,8 +794,47 @@ async fn rollout_writer(
 
 struct JsonlWriter {
     file: BufWriter<tokio::fs::File>,
-    last_flushed_completion_review_state: Option<Value>,
-    pending_completion_review_state: Option<Value>,
+    review_checkpoint: Option<(Uuid, serde_json::Map<String, Value>)>,
+}
+
+/// Each writer (and each history reset) starts with a full checkpoint. A delta
+/// names its exact predecessor so a missing line cannot revive stale ownership.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ReviewCheckpoint {
+    checkpoint_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<Uuid>,
+    fields: serde_json::Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clear: Vec<String>,
+}
+
+impl ReviewCheckpoint {
+    fn decode(
+        previous: &mut Option<(Uuid, serde_json::Map<String, Value>)>,
+        value: Value,
+    ) -> Option<Value> {
+        let prior = previous.take();
+        if value.get("checkpoint_id").is_none() {
+            return Some(value);
+        }
+        let checkpoint: Self = serde_json::from_value(value).ok()?;
+        let mut state = if let Some(base) = checkpoint.base {
+            let (id, state) = prior?;
+            if base != id {
+                return None;
+            }
+            state
+        } else {
+            Default::default()
+        };
+        for field in checkpoint.clear {
+            state.remove(&field);
+        }
+        state.extend(checkpoint.fields);
+        *previous = Some((checkpoint.checkpoint_id, state.clone()));
+        Some(Value::Object(state))
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -794,24 +849,51 @@ impl JsonlWriter {
         for item in items {
             self.write_rollout_item(item).await?;
         }
-        self.file.flush().await?;
-        if let Some(state) = self.pending_completion_review_state.take() {
-            self.last_flushed_completion_review_state = Some(state);
-        }
-        Ok(())
+        self.file.flush().await
     }
 
     async fn write_rollout_item(&mut self, rollout_item: &RolloutItem) -> std::io::Result<()> {
-        // Pending writes take precedence so A -> B -> A survives a single flush.
-        if let RolloutItem::PostTurnCompletionReviewState(state) = rollout_item
-            && self
-                .pending_completion_review_state
-                .as_ref()
-                .or(self.last_flushed_completion_review_state.as_ref())
-                == Some(state)
-        {
-            return Ok(());
-        }
+        let encoded;
+        let rollout_item = match rollout_item {
+            RolloutItem::PostTurnCompletionReviewState(Value::Object(state)) => {
+                let checkpoint_id = Uuid::new_v4();
+                let mut checkpoint = ReviewCheckpoint {
+                    checkpoint_id,
+                    base: None,
+                    fields: Default::default(),
+                    clear: Vec::new(),
+                };
+                if let Some((id, prior)) = &self.review_checkpoint {
+                    if prior == state {
+                        return Ok(());
+                    }
+                    checkpoint.base = Some(*id);
+                    checkpoint.fields = state
+                        .iter()
+                        .filter(|(field, value)| prior.get(*field) != Some(*value))
+                        .map(|(field, value)| (field.clone(), value.clone()))
+                        .collect();
+                    checkpoint.clear = prior
+                        .keys()
+                        .filter(|field| !state.contains_key(*field))
+                        .cloned()
+                        .collect();
+                } else {
+                    checkpoint.fields = state.clone();
+                }
+                encoded =
+                    RolloutItem::PostTurnCompletionReviewState(serde_json::to_value(checkpoint)?);
+                self.review_checkpoint = Some((checkpoint_id, state.clone()));
+                &encoded
+            }
+            RolloutItem::PostTurnCompletionReviewState(_)
+            | RolloutItem::Compacted(_)
+            | RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_)) => {
+                self.review_checkpoint = None;
+                rollout_item
+            }
+            _ => rollout_item,
+        };
         let timestamp_format: &[FormatItem] = format_description!(
             "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
         );
@@ -823,20 +905,7 @@ impl JsonlWriter {
             timestamp,
             item: rollout_item,
         };
-        self.write_line(&line).await?;
-        match rollout_item {
-            RolloutItem::PostTurnCompletionReviewState(state) => {
-                self.pending_completion_review_state = Some(state.clone());
-            }
-            RolloutItem::Compacted(_) | RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_)) => {
-                // Replay invalidates frame anchors here. The first snapshot of the new history
-                // is a new checkpoint even if its JSON equals the one before the marker.
-                self.pending_completion_review_state = None;
-                self.last_flushed_completion_review_state = None;
-            }
-            _ => {}
-        }
-        Ok(())
+        self.write_line(&line).await
     }
     async fn write_line(&mut self, item: &impl serde::Serialize) -> std::io::Result<()> {
         let mut json = serde_json::to_string(item)?;
@@ -882,6 +951,7 @@ fn trim_incomplete_rollout_tail(lines: &mut Vec<(String, RolloutItem)>) -> bool 
             || match item {
                 RolloutItem::ResponseItem(ResponseItem::GhostSnapshot { .. })
                 | RolloutItem::PostTurnCompletionReviewState(_)
+                | RolloutItem::PostTurnCompletionReviewDelegate { .. }
                 | RolloutItem::SampledInstructions { .. }
                 | RolloutItem::TokenUsageContext { .. } => true,
                 // Admission policy precedes its output. Replay additionally matches the call ID.

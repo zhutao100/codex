@@ -447,6 +447,35 @@ async fn automatic_clean_review_checkpoints_admission_sampling_and_review() {
         ])
     );
     let delegate = read_single_delegate_rollout(home.path(), &parent_path);
+    let linked = lines.iter().find_map(|line| match &line.item {
+        RolloutItem::PostTurnCompletionReviewDelegate {
+            attempt_id,
+            candidate_turn_id,
+            thread_id,
+        } => Some((attempt_id, candidate_turn_id, thread_id)),
+        _ => None,
+    });
+    let reserved = states
+        .iter()
+        .find(|state| state["attempt"].is_object())
+        .unwrap();
+    let delegate_id = delegate
+        .iter()
+        .find_map(|line| match &line.item {
+            RolloutItem::SessionMeta(meta) => Some(&meta.meta.id),
+            _ => None,
+        })
+        .unwrap();
+    let (attempt_id, candidate_turn_id, thread_id) = linked.expect("review delegate link");
+    assert_eq!(
+        attempt_id,
+        reserved["attempt"]["attempt_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        candidate_turn_id,
+        reserved["episode"]["turn_id"].as_str().unwrap()
+    );
+    assert_eq!(thread_id, delegate_id);
     assert!(
         !delegate
             .iter()
@@ -1343,13 +1372,15 @@ async fn claimed_review_restores_the_uninterrupted_wire_settings() -> anyhow::Re
     wait_for_event(&codex, |e| matches!(e, EventMsg::ShutdownComplete)).await;
     let raw = std::fs::read_to_string(&path)?;
     let mut end = 0;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         end += line.len();
-        if let RolloutItem::PostTurnCompletionReviewState(s) =
-            serde_json::from_str::<RolloutLine>(line)?.item
-            && s["handoff"]["disposition"]["Started"].is_object()
-            && s["main_task_id"].is_null()
+        if let RolloutItem::PostTurnCompletionReviewState(s) = decoded?.item
+            && let Some(owner) = s["handoff"]["disposition"]["Started"]["turn_id"].as_str()
         {
+            assert_eq!(s["main_task_id"], owner);
             break;
         }
     }
@@ -1683,10 +1714,13 @@ async fn new_review_compacts_the_previous_sampled_work_across_restart(
         let mut replacement = None;
         let mut adjacent = None;
         let mut last_usage = 0;
-        for line in original.split_inclusive('\n') {
+        for (line, decoded) in original
+            .split_inclusive('\n')
+            .zip(codex_core::RolloutRecorder::decoded_lines(&original))
+        {
             let start = end;
             end += line.len();
-            match serde_json::from_str::<codex_protocol::protocol::RolloutLine>(line)?.item {
+            match decoded?.item {
                 RolloutItem::PostTurnCompletionReviewState(s)
                     if selection.is_none() && s["defer_new_prompt_frame"] == true =>
                 {
@@ -1885,11 +1919,11 @@ async fn admitted_job_checkpoints_before_the_next_review_has_an_anchor() -> anyh
         registration.contains("Awaiting background job"),
         "{registration}"
     );
-    let dir = test
-        .home
-        .path()
-        .join("exec-jobs")
-        .join(test.session_configured.session_id.to_string());
+    let dir = crate::suite::exec_catalog(
+        test.home.path(),
+        "exec-jobs",
+        test.session_configured.session_id,
+    )?;
     let record = std::fs::read_dir(dir)?
         .next()
         .context("expected a durable job")??;
@@ -2035,10 +2069,13 @@ async fn app_tools_match_work_across_review_notes_and_recovered_compaction() -> 
     let rollout = std::fs::read_to_string(path)?;
     let mut cut = None;
     let mut end = 0;
-    for line in rollout.split_inclusive('\n') {
+    for (line, decoded) in rollout
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&rollout))
+    {
         end += line.len();
         if let RolloutItem::ResponseItem(ResponseItem::Message { role, content, .. }) =
-            serde_json::from_str::<RolloutLine>(line)?.item
+            decoded?.item
             && role == "developer"
             && serde_json::to_string(&content)?.contains("<AUTO_COMPACT_WORK_NOTES_REQUEST>")
         {
@@ -2581,9 +2618,12 @@ async fn reviewer_seeds_standalone_replacement_once_before_main_send_and_restart
     let mut end = 0;
     let mut cut = None;
     let mut seeds = 0;
-    for line in original.split_inclusive('\n') {
+    for (line, decoded) in original
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&original))
+    {
         end += line.len();
-        match serde_json::from_str::<codex_protocol::protocol::RolloutLine>(line)?.item {
+        match decoded?.item {
             RolloutItem::ContextSeed { .. } => seeds += 1,
             RolloutItem::PostTurnCompletionReviewState(s)
                 if s["handoff"]["disposition"]["Started"].is_object() =>

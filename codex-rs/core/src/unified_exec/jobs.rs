@@ -78,7 +78,7 @@ pub(crate) async fn register(ctx: &UnifiedExecContext) -> io::Result<Arc<Backgro
         let mut entries = tokio::fs::read_dir(&dir).await?;
         for _ in 0..MAX_JOBS_PER_SESSION {
             if entries.next_entry().await?.is_none() {
-                let id = Uuid::new_v4();
+                let id = Uuid::now_v7();
                 let path = dir.join(format!("{id}.json"));
                 let record = JobRecord {
                     id,
@@ -111,10 +111,11 @@ pub(crate) async fn register(ctx: &UnifiedExecContext) -> io::Result<Arc<Backgro
 }
 
 fn catalog(session: &Session, turn: &TurnContext) -> PathBuf {
-    turn.config
-        .codex_home
-        .join("exec-jobs")
-        .join(session.conversation_id.to_string())
+    crate::exec_output::exec_catalog(
+        &turn.config.codex_home,
+        "exec-jobs",
+        session.conversation_id,
+    )
 }
 
 async fn publish(path: &Path, record: &JobRecord) -> io::Result<()> {

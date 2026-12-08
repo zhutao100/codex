@@ -11,6 +11,7 @@ Read [project principles](docs/principles.md) before changing the agent loop, co
 - Verify [advisory placement](docs/features/post_turn_completion_review/budget_accounting.md#recovering-from-overflow) at the history write. Vary the admitted task, last sampler, work receipt, refusal and helper bill independently. Capture [ordinary transitions](docs/features/remote_compaction_v2/validation.md#high-value-interaction-cases) on both sides of admission, across providers and restart.
 - Only accepted ordinary work releases a cross-turn [WebSocket chain](docs/features/responses-websocket.md#state-ownership). The response ID is not a checkpoint: local history and [durable context evidence](docs/features/context-harness.md) must support recovery without the connection.
 - Use checked-in implementation and tests to establish behavior. Check [feature controls](docs/features/feature-controls.md) before restoring a retired flag. For [desktop assets](docs/features/desktop-assets/README.md), pin the build and distinguish shipped, staged and installed skills from [the actual caller and native result](docs/features/desktop-assets/chatgpt-30866.md#direct-qualification). Refresh or rebase upstream only when requested.
+- Decode [review checkpoint deltas](docs/features/post_turn_completion_review/design.md#cancellation-and-io) before inspecting or editing rollout state. Delegate links and [exec catalogs](docs/features/context-harness.md#retain-command-output) are host records, not model input.
 
 ## Development
 

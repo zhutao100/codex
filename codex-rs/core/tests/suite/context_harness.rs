@@ -36,6 +36,8 @@ use wiremock::Request;
 use wiremock::matchers::method;
 use wiremock::matchers::path_regex;
 
+use super::exec_catalog;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_disconnect_rejects_undispatched_call_before_retry() -> Result<()> {
     skip_if_no_network_unless_localhost!(Ok(()));
@@ -156,6 +158,7 @@ async fn recover_command_output_from_replayed_receipt() -> Result<()> {
         .find_map(|line| line.strip_prefix("Output artifact "))
         .and_then(|line| line.split_whitespace().next())
         .context("missing artifact locator")?;
+    assert_eq!(locator.len(), 11);
     let rollout_path = test.codex.rollout_path().context("no rollout")?;
     test.codex.submit(Op::Shutdown {}).await?;
     wait_for_event(&test.codex, |event| {
@@ -251,11 +254,18 @@ async fn recover_command_output_from_replayed_receipt() -> Result<()> {
             .single_request()
             .function_call_output_text("fork-read")
             .context("fork result")?
-            .contains("belongs to a different session")
+            .contains("missing or inaccessible in this session")
     );
     resumed.codex.submit(Op::Shutdown {}).await?;
     wait_for_event(&resumed.codex, |e| matches!(e, EventMsg::ShutdownComplete)).await;
-    std::fs::remove_dir_all(test.home.path().join("exec-outputs").join(locator))?;
+    std::fs::remove_dir_all(
+        exec_catalog(
+            test.home.path(),
+            "exec-outputs",
+            test.session_configured.session_id,
+        )?
+        .join(locator),
+    )?;
     let reopened = test_codex()
         .with_config(enable_capture)
         .resume(&server, test.home.clone(), path)
@@ -673,11 +683,11 @@ async fn unacknowledged_registrations_do_not_exhaust_the_catalog_after_resume() 
             );
         }
     }
-    let catalog = test
-        .home
-        .path()
-        .join("exec-outputs")
-        .join(test.session_configured.session_id.to_string());
+    let catalog = exec_catalog(
+        test.home.path(),
+        "exec-outputs",
+        test.session_configured.session_id,
+    )?;
     assert_eq!(
         std::fs::read_dir(catalog)?.count(),
         16,
@@ -902,11 +912,11 @@ async fn paused_job_outcome_survives_interruption_of_an_explicit_continuation() 
     })
     .await;
     let _ = run.single_request();
-    let job_directory = test
-        .home
-        .path()
-        .join("exec-jobs")
-        .join(test.session_configured.session_id.to_string());
+    let job_directory = exec_catalog(
+        test.home.path(),
+        "exec-jobs",
+        test.session_configured.session_id,
+    )?;
     let job_path = std::fs::read_dir(&job_directory)?
         .next()
         .context("missing job record")??
@@ -1328,11 +1338,11 @@ async fn parked_owner_cannot_sample_after_replacement(review: bool) -> Result<()
         "{messages}"
     );
     std::fs::write(test.cwd.path().join("release"), "")?;
-    let dir = test
-        .home
-        .path()
-        .join("exec-jobs")
-        .join(test.session_configured.session_id.to_string());
+    let dir = exec_catalog(
+        test.home.path(),
+        "exec-jobs",
+        test.session_configured.session_id,
+    )?;
     let path = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
         .map(|e| e.path())

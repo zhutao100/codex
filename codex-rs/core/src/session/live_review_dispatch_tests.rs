@@ -360,8 +360,10 @@ impl ReviewFixture {
         self.restore(&before_selection[..index]).await;
         let before = self.session.get_total_token_usage().await;
 
-        // Cut the disposable writer at the actual item, irrespective of filtered UI events.
-        self.session.flush_rollout().await;
+        // Reopen the writer after cutting at the durable item, as a restarted
+        // session would. Its first new checkpoint must not depend on the lost tail.
+        let recorder = self.session.services.rollout.lock().await.take().unwrap();
+        recorder.shutdown().await?;
         let file = tokio::fs::read(&self.rollout).await?;
         let mut end = 0;
         for line in file.split_inclusive(|b| *b == b'\n') {
@@ -381,6 +383,12 @@ impl ReviewFixture {
         assert_eq!(errors, 0);
         assert_eq!(torn.len(), index + 1);
         assert!(matches!(torn.last(), Some(RolloutItem::ResponseItem(item)) if item == advisory));
+        let file = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.rollout)
+            .await?;
+        *self.session.services.rollout.lock().await =
+            Some(RolloutRecorder::with_file_for_test(file, &self.rollout));
         self.restore(&torn).await;
         let after = self.session.get_total_token_usage().await;
         assert!(

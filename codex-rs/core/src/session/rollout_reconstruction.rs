@@ -187,7 +187,9 @@ impl Session {
                         checkpoint_after_latest_compaction = true;
                     }
                 }
-                RolloutItem::ToolOutputPolicy { .. } | RolloutItem::SampledInstructions { .. } => {}
+                RolloutItem::ToolOutputPolicy { .. }
+                | RolloutItem::SampledInstructions { .. }
+                | RolloutItem::PostTurnCompletionReviewDelegate { .. } => {}
                 RolloutItem::Compacted(compacted) => {
                     recorded_advice = None;
                     // The marker alone commits a fresh history. A steer can still arrive

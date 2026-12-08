@@ -11,6 +11,10 @@ mod formatted;
 #[path = "compact_remote_v2_tool_budget.rs"]
 mod tool_budget;
 
+fn decoded_values(raw: &str) -> impl Iterator<Item = serde_json::Result<Value>> {
+    codex_core::RolloutRecorder::decoded_lines(raw).map(|line| serde_json::to_value(line?))
+}
+
 fn builder(cwd: &Path, window: i64, policy: TruncationPolicyConfig) -> TestCodexBuilder {
     let cwd = cwd.to_owned();
     test_codex().with_model("gpt-5.1").with_config(move |cfg| {
@@ -184,8 +188,8 @@ async fn measured_text_only_image_reserves_notes_headroom_on_the_actual_projecti
     assert!(marker > after_output && marker < raw.len());
     for cut in [after_output, marker] {
         let mut prefix = String::new();
-        for line in raw[..cut].lines() {
-            let mut v: Value = serde_json::from_str(line)?;
+        for row in decoded_values(&raw[..cut]) {
+            let mut v = row?;
             if cut == marker
                 && let Some(decision) = v["payload"]["pending_compaction"].as_object_mut()
             {
@@ -201,10 +205,8 @@ async fn measured_text_only_image_reserves_notes_headroom_on_the_actual_projecti
                     .context("work offset")?
                     + tools;
                 decision.insert("source_token_adjustment".into(), json!(offset - 1_840));
-                prefix.push_str(&serde_json::to_string(&v)?);
-            } else {
-                prefix.push_str(line);
             }
+            prefix.push_str(&serde_json::to_string(&v)?);
             prefix.push('\n');
         }
         std::fs::write(&path, prefix)?;

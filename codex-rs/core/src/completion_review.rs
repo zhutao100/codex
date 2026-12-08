@@ -162,7 +162,9 @@ pub(crate) struct CompletedTurnReviewRound {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReviewRequestFrame {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) prior_user_rounds: Vec<CompletedTurnReviewRound>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) current_user_messages: Vec<String>,
     pub(crate) text_only: bool,
     pub(crate) exact: bool,
@@ -176,6 +178,7 @@ pub(crate) struct CompletedTurnForReview {
     pub(crate) turn_id: String,
     pub(crate) cwd: PathBuf,
     pub(crate) request_frame: ReviewRequestFrame,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) initial_answer_reference: Option<String>,
     pub(crate) final_agent_message: String,
 }
@@ -361,16 +364,22 @@ pub(crate) struct CompletionReviewState {
     /// Selections admitted together but not yet used by a completed ordinary request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) unsampled_app_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) replacement_answer_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) main_task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_settings: Option<RegularTaskSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_output_schema: Option<serde_json::Value>,
     pub(crate) request_frame: ReviewRequestFrame,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) episode: Option<CompletedTurnForReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attempt: Option<ReviewTicket>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) handoff: Option<ReviewHandoff>,
     #[serde(default, skip_serializing_if = "ReviewPromptFrames::is_empty")]
     pub(crate) prompt_frames: ReviewPromptFrames,

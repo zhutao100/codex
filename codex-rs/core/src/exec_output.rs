@@ -18,6 +18,8 @@ use codex_utils_pty::OutputSink;
 use codex_utils_pty::OutputStream;
 use serde::Deserialize;
 use serde::Serialize;
+use time::OffsetDateTime;
+use time::macros::format_description;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncSeekExt;
 use tokio::sync::OwnedSemaphorePermit;
@@ -35,6 +37,20 @@ const SESSION_ARTIFACTS: usize = 64;
 const SESSION_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 const OPERATIONS_TIMEOUT: Duration = Duration::from_millis(500);
 const STREAMS: [OutputStream; 3] = [Stdout, Stderr, Terminal];
+
+pub(crate) fn exec_catalog(home: &Path, kind: &str, thread: ThreadId) -> PathBuf {
+    let thread = thread.to_string();
+    let root = home.join(kind);
+    let date = Uuid::parse_str(&thread)
+        .ok()
+        .and_then(|id| id.get_timestamp())
+        .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp.to_unix().0 as i64).ok())
+        .and_then(|time| {
+            time.format(format_description!("[year]/[month]/[day]"))
+                .ok()
+        });
+    root.join(date.as_deref().unwrap_or("undated")).join(thread)
+}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) enum OutputCapture {
@@ -108,7 +124,7 @@ impl OutputCapture {
 }
 
 pub(crate) struct OutputStore {
-    active: tokio::sync::Mutex<HashMap<Uuid, Weak<Capture>>>,
+    active: tokio::sync::Mutex<HashMap<(ThreadId, String), Weak<Capture>>>,
     queue: Arc<Semaphore>,
 }
 
@@ -130,33 +146,33 @@ impl OutputStore {
     ) -> Result<Arc<Capture>, &'static str> {
         let result = tokio::time::timeout(OPERATIONS_TIMEOUT, async {
             let mut active = self.active.lock().await;
-            let catalog = home.join("exec-outputs").join(thread.to_string());
+            let catalog = exec_catalog(home, "exec-outputs", thread);
             tokio::fs::create_dir_all(&catalog).await?;
             let mut entries = tokio::fs::read_dir(&catalog).await?;
             let mut count = 0;
-            while entries.next_entry().await?.is_some() {
+            let mut last = 0;
+            while let Some(entry) = entries.next_entry().await? {
                 count += 1;
                 if count == SESSION_ARTIFACTS {
                     return Ok(Err("session retention limit"));
                 }
+                if let Some(number) = entry.file_name().to_str().and_then(short_locator) {
+                    last = last.max(number);
+                }
             }
-            let id = Uuid::new_v4();
-            let path = catalog.join(id.to_string());
+            let number = last + 1;
+            let suffix = Uuid::new_v4().as_fields().0;
+            let id = format!("{number:02}-{suffix:08x}");
+            let path = catalog.join(&id);
             let state = Metadata::new(tty);
             let initial = state.clone();
             let prepare_path = path.clone();
             let files = tokio::task::spawn_blocking(move || prepare(&prepare_path, &initial))
                 .await
                 .map_err(io::Error::other)??;
-            let capture = Capture::start(
-                format!("{thread}/{id}"),
-                path,
-                state,
-                files,
-                Arc::clone(&self.queue),
-            );
+            let capture = Capture::start(id.clone(), path, state, files, Arc::clone(&self.queue));
             active.retain(|_, capture| capture.strong_count() > 0);
-            active.insert(id, Arc::downgrade(&capture));
+            active.insert((thread, id), Arc::downgrade(&capture));
             Ok::<_, io::Error>(Ok(capture))
         })
         .await;
@@ -166,6 +182,19 @@ impl OutputStore {
             Err(_) => Err("storage allocation timed out"),
         }
     }
+}
+
+fn short_locator(id: &str) -> Option<u64> {
+    let (number, suffix) = id.split_once('-')?;
+    if number.len() < 2
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || suffix.len() != 8
+        || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let number = number.parse::<u64>().ok()?;
+    (number > 0 && number < u64::MAX).then_some(number)
 }
 
 #[cfg(test)]
@@ -192,7 +221,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let thread = ThreadId::new();
         let id = Uuid::new_v4();
-        let dir = home.path().join("exec-outputs").join(thread.to_string());
+        let dir = exec_catalog(home.path(), "exec-outputs", thread);
         fs::create_dir_all(&dir)?;
         let path = dir.join(id.to_string());
         let metadata = Metadata::new(false);
@@ -314,8 +343,51 @@ mod tests {
             reopened
                 .retrieve(home.path(), ThreadId::new(), &id, Stdout, 0, 8)
                 .await,
-            Err("artifact belongs to a different session")
+            Err("artifact metadata missing or inaccessible in this session")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_read_publishes_new_bytes_and_reopens_the_final_prefix() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let thread = ThreadId::from_string("01a25490-9cd1-7ca2-bf59-93f795f099e1")?;
+        let store = OutputStore::default();
+        let capture = store.open(home.path(), thread, false).await.unwrap();
+        assert!(
+            capture
+                .path
+                .starts_with(home.path().join("exec-outputs/2026/12/08"))
+        );
+        assert!(capture.id.starts_with("01-"));
+        capture.observe(Stdout, b"first");
+        assert!(capture.receipt().await.contains("(live; read_exec_output)"));
+        capture.observe(Stdout, b" second");
+        capture.finish(Stderr, OutputEnd::Eof);
+        let (receipt, bytes) = store
+            .retrieve(home.path(), thread, &capture.id, Stdout, 5, 20)
+            .await
+            .unwrap();
+        assert!(receipt.contains("stdout 0..12 of 12 observed; stream open"));
+        assert!(!receipt.contains("remainder unknown"));
+        assert_eq!(bytes, b" second");
+        capture.finish(Stdout, OutputEnd::Eof);
+        assert!(
+            capture
+                .receipt()
+                .await
+                .contains("(complete; read_exec_output)")
+        );
+        let id = capture.id.clone();
+        drop(capture);
+        let reopened = OutputStore::default();
+        let next = reopened.open(home.path(), thread, false).await.unwrap();
+        assert!(next.id.starts_with("02-"));
+        let (_, bytes) = reopened
+            .retrieve(home.path(), thread, &id, Stdout, 0, 20)
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"first second");
         Ok(())
     }
 }
@@ -374,7 +446,7 @@ impl Metadata {
         match self.retention_stop {
             Some(RetentionStop::ArtifactLimit) => "capped",
             Some(RetentionStop::QueueFull | RetentionStop::WriteFailed) => "failed",
-            None if !self.ended() && active => "writing",
+            None if !self.ended() && active => "live",
             None if !self.ended() => "interrupted",
             None if self
                 .streams
@@ -416,7 +488,8 @@ impl Metadata {
                     Some(StreamEnd::Eof) => "",
                     Some(StreamEnd::ReadError) => "; reader error, remainder unknown",
                     Some(StreamEnd::Cutoff) => "; drain cutoff, remainder unknown",
-                    None => "; remainder unknown",
+                    None if active => "; stream open",
+                    None => "; EOF not recorded",
                 };
                 format!("{name} 0..{committed} of {observed} observed{end}")
             })
@@ -479,16 +552,16 @@ impl Capture {
         }
     }
 
+    async fn checkpoint(&self) -> Option<Metadata> {
+        let (reply, ack) = oneshot::channel();
+        self.tx.send(Command::Checkpoint(Some(reply))).await.ok()?;
+        ack.await.ok()?.ok()
+    }
+
     pub(crate) async fn receipt(&self) -> String {
-        let checkpoint = tokio::time::timeout(OPERATIONS_TIMEOUT, async {
-            let (reply, ack) = oneshot::channel();
-            self.tx.send(Command::Checkpoint(Some(reply))).await.ok()?;
-            ack.await.ok()?.ok()
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(metadata) = checkpoint {
+        if let Ok(Some(metadata)) =
+            tokio::time::timeout(OPERATIONS_TIMEOUT, self.checkpoint()).await
+        {
             return metadata.receipt(&self.id, true);
         }
         let metadata = tokio::time::timeout(OPERATIONS_TIMEOUT, load(&self.path)).await;
@@ -683,24 +756,48 @@ impl OutputStore {
         &self,
         home: &Path,
         thread: ThreadId,
-        id: &str,
+        locator: &str,
         stream: OutputStream,
         offset: u64,
         limit: usize,
     ) -> Result<(String, Vec<u8>), &'static str> {
-        let (owner, id) = id.split_once('/').ok_or("invalid artifact locator")?;
-        if ThreadId::from_string(owner).ok() != Some(thread) {
-            return Err("artifact belongs to a different session");
-        }
-        let id = Uuid::parse_str(id).map_err(|_| "invalid artifact locator")?;
-        let path = home
-            .join("exec-outputs")
-            .join(thread.to_string())
-            .join(id.to_string());
-        tokio::time::timeout(OPERATIONS_TIMEOUT, async {
-            let metadata = load(&path)
+        let id = if short_locator(locator).is_some() {
+            locator.to_owned()
+        } else {
+            let (owner, id) = locator.split_once('/').ok_or("invalid artifact locator")?;
+            if ThreadId::from_string(owner).ok() != Some(thread) {
+                return Err("artifact belongs to a different session");
+            }
+            Uuid::parse_str(id)
+                .map_err(|_| "invalid artifact locator")?
+                .to_string()
+        };
+        let path = exec_catalog(home, "exec-outputs", thread).join(&id);
+        let capture = self
+            .active
+            .lock()
+            .await
+            .get(&(thread, id.clone()))
+            .and_then(Weak::upgrade);
+        // Polling the artifact does not require a separate write_stdin call.
+        let checkpoint = if let Some(capture) = &capture {
+            tokio::time::timeout(OPERATIONS_TIMEOUT, capture.checkpoint())
                 .await
-                .map_err(|_| "artifact metadata missing or inaccessible")?;
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        tokio::time::timeout(OPERATIONS_TIMEOUT, async {
+            let (metadata, active, stale) = if let Some(metadata) = checkpoint {
+                (metadata, true, false)
+            } else {
+                let active = capture.is_some_and(|capture| !capture.tx.is_closed());
+                let metadata = load(&path)
+                    .await
+                    .map_err(|_| "artifact metadata missing or inaccessible in this session")?;
+                (metadata, active, active)
+            };
             if !metadata.includes(stream) {
                 return Err("artifact does not contain that stream");
             }
@@ -721,14 +818,10 @@ impl OutputStore {
                 .map_err(|_| "artifact no longer contains its committed bytes")?;
             let end = offset + size as u64;
             let name = stream_name(stream);
-            let active = self
-                .active
-                .lock()
-                .await
-                .get(&id)
-                .and_then(Weak::upgrade)
-                .is_some_and(|capture| !capture.tx.is_closed());
-            let receipt = metadata.receipt(&format!("{thread}/{id}"), active);
+            let mut receipt = metadata.receipt(locator, active);
+            if stale {
+                receipt.push_str(" Current checkpoint unavailable.");
+            }
             Ok((
                 format!("{receipt}\nSource {name} bytes {offset}..{end} (exclusive end)."),
                 bytes,

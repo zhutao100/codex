@@ -526,8 +526,8 @@ async fn measured_second_user_turn_preserves_helper_prefix_without_reasoning_hea
             std::fs::write(path, prefix)?;
         } else {
             let mut legacy = Vec::new();
-            for line in prefix.lines() {
-                let mut record: RolloutLine = serde_json::from_str(line)?;
+            for line in codex_core::RolloutRecorder::decoded_lines(prefix) {
+                let mut record = line?;
                 if let RolloutItem::TokenUsageContext { source_model, .. } = &mut record.item {
                     *source_model = None;
                 } else if let RolloutItem::PostTurnCompletionReviewState(s) = &mut record.item {

@@ -1164,6 +1164,30 @@ impl Session {
             .filter(|ticket| state.completion_review.ticket_is_current(ticket))
     }
 
+    pub(crate) async fn record_completion_review_delegate(
+        &self,
+        ticket: &ReviewTicket,
+        thread_id: ThreadId,
+    ) {
+        let recorder = self.services.rollout.lock().await.clone();
+        if let Some(recorder) = recorder {
+            let result = async {
+                recorder
+                    .record_items(&[RolloutItem::PostTurnCompletionReviewDelegate {
+                        attempt_id: ticket.attempt_id.clone(),
+                        candidate_turn_id: ticket.candidate_completion_id.clone(),
+                        thread_id,
+                    }])
+                    .await?;
+                recorder.flush().await
+            }
+            .await;
+            if let Err(error) = result {
+                warn!("failed to record completion review delegate: {error}");
+            }
+        }
+    }
+
     pub(crate) async fn finish_completion_review(&self, ticket: &ReviewTicket) {
         let _guard = self.completion_review_installation.lock().await;
         let mut state = self.state.lock().await;
@@ -1290,6 +1314,7 @@ impl Session {
             pause_reason: None,
             target: PendingContinuationTarget::Regular,
         };
+        review.main_task_id = Some(turn_id.to_owned());
         review.recovery_model = checkpoint.model.clone();
         review.recovery_output_schema = None;
         review.recovery_settings = Some(settings);

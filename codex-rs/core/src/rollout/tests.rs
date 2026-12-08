@@ -176,6 +176,39 @@ async fn completion_review_snapshot_deduplication_preserves_state_transitions(
 }
 
 #[tokio::test]
+async fn review_checkpoint_delta_omits_unchanged_fields_and_requires_its_base() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let recorder = writable_recorder(file.path()).await?;
+    let first = serde_json::json!({"request_frame": "large text", "attempt": "reserved"});
+    let second = serde_json::json!({"request_frame": "large text", "handoff": null});
+    let third = serde_json::json!({"request_frame": "large text", "handoff": "ready"});
+    recorder
+        .record_items(
+            &[first, second, third.clone()].map(RolloutItem::PostTurnCompletionReviewState),
+        )
+        .await?;
+    recorder.shutdown().await?;
+
+    let raw = tokio::fs::read_to_string(file.path()).await?;
+    assert_eq!(raw.matches("large text").count(), 1);
+    assert!(raw.contains(r#""clear":["attempt"]"#));
+    let loaded = RolloutRecorder::decoded_lines(&raw).last().unwrap()?;
+    assert!(
+        matches!(loaded.item, RolloutItem::PostTurnCompletionReviewState(state) if state == third)
+    );
+    let mut lines = raw.lines();
+    let missing_base = [lines.next().unwrap(), lines.last().unwrap()].join("\n");
+    let loaded = RolloutRecorder::decoded_lines(&missing_base)
+        .last()
+        .unwrap()?;
+    assert!(matches!(
+        loaded.item,
+        RolloutItem::PostTurnCompletionReviewState(serde_json::Value::Null)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn equal_review_snapshots_on_either_side_of_compaction_are_distinct() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let recorder = writable_recorder(file.path()).await?;
@@ -276,7 +309,7 @@ async fn unchanged_completion_review_snapshot_propagates_buffered_write_failure(
     let mut reader = std::io::BufReader::new(reader);
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let recorded: RolloutLine = serde_json::from_str(&line)?;
+    let recorded = RolloutRecorder::decoded_lines(&line).next().unwrap()?;
     assert_eq!(
         serde_json::to_value(recorded.item)?,
         serde_json::to_value(&state)?

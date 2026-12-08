@@ -181,8 +181,8 @@ async fn covered_shell_and_uncovered_patch_fit_the_wire_on_both_boundaries(
                 // Its correction was calibrated against the larger, unformatted covered result.
                 let mut old = String::new();
                 let mut found = false;
-                for line in saved.lines() {
-                    let mut v: Value = serde_json::from_str(line)?;
+                for row in decoded_values(&saved) {
+                    let mut v = row?;
                     if v["type"] == "token_usage_context" {
                         v["payload"]
                             .as_object_mut()

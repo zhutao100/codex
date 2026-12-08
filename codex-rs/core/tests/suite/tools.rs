@@ -583,11 +583,11 @@ execution error: .*$"#;
     }
     assert!(output.len() <= 10 * 1024);
     assert!(!output.contains("Output artifact"));
-    let catalog = test
-        .home
-        .path()
-        .join("exec-outputs")
-        .join(test.session_configured.session_id.to_string());
+    let catalog = crate::suite::exec_catalog(
+        test.home.path(),
+        "exec-outputs",
+        test.session_configured.session_id,
+    )?;
     assert_eq!(std::fs::read_dir(catalog)?.count(), 0);
 
     Ok(())

@@ -468,9 +468,9 @@ async fn same_slug_provider_rebind_keeps_the_receipt_without_applying_it(
     let before = cut_after_output(&raw, "doc")?;
     let mut after = 0;
     let mut sampled_controls = None;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw.split_inclusive('\n').zip(decoded_values(&raw)) {
         after += line.len();
-        let v: Value = serde_json::from_str(line)?;
+        let v = decoded?;
         let p = &v["payload"];
         if v["type"] == "token_usage_context" {
             assert_eq!(p["source_model"], MODEL);
@@ -509,8 +509,8 @@ async fn same_slug_provider_rebind_keeps_the_receipt_without_applying_it(
             let local = new_key || new_endpoint || legacy;
             if legacy {
                 let mut unowned = String::new();
-                for line in raw[..cut].lines() {
-                    let mut v: Value = serde_json::from_str(line)?;
+                for row in decoded_values(&raw[..cut]) {
+                    let mut v = row?;
                     if let Some(p) = v["payload"].as_object_mut() {
                         if let Some(surface) =
                             p.get_mut("measured_surface").and_then(Value::as_object_mut)
@@ -593,11 +593,10 @@ async fn same_slug_provider_rebind_keeps_the_receipt_without_applying_it(
                 (&json!({"effort":"low"}), &Value::Null)
             );
             let saved = std::fs::read_to_string(&path)?;
-            let decision = saved
-                .lines()
-                .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+            let decision = decoded_values(&saved)
+                .filter_map(Result::ok)
                 .filter_map(|r| r["payload"]["pending_compaction"].as_object().cloned())
-                .next_back()
+                .last()
                 .context("recovered fit")?;
             // A different current route uses local sizing, but cannot erase the
             // original endpoint's qualified correction from the recovery journal.
@@ -768,9 +767,8 @@ async fn helper_budgets_price_the_current_mcp_inventory(old: bool, new: bool) ->
                     exact - overflow
                 );
                 let saved = std::fs::read_to_string(&path)?;
-                let decision = saved
-                    .lines()
-                    .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+                let decision = decoded_values(&saved)
+                    .filter_map(Result::ok)
                     .find_map(|v| {
                         v["payload"]["pending_compaction"]
                             .get("source_fit")
@@ -790,8 +788,8 @@ async fn helper_budgets_price_the_current_mcp_inventory(old: bool, new: bool) ->
                     // journals wrote 0 for an unmeasured source as well as for a measured zero.
                     let mut after_notes = String::new();
                     let mut saw_receipt = false;
-                    for line in saved.lines() {
-                        let mut record: Value = serde_json::from_str(line)?;
+                    for row in decoded_values(&saved) {
+                        let mut record = row?;
                         if let Some(d) = record["payload"]
                             .get_mut("pending_compaction")
                             .and_then(Value::as_object_mut)

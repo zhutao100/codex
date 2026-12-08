@@ -130,3 +130,19 @@ mod user_shell_cmd;
 mod view_image;
 mod web_search;
 mod websocket_fallback;
+
+fn exec_catalog(
+    home: &std::path::Path,
+    kind: &str,
+    thread: codex_protocol::ThreadId,
+) -> anyhow::Result<std::path::PathBuf> {
+    let thread = thread.to_string();
+    walkdir::WalkDir::new(home.join(kind))
+        .min_depth(4)
+        .max_depth(4)
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|entry| entry.file_type().is_dir() && entry.file_name() == thread.as_str())
+        .map(walkdir::DirEntry::into_path)
+        .ok_or_else(|| anyhow::anyhow!("missing dated session catalog"))
+}

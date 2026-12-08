@@ -188,9 +188,12 @@ async fn second_model_checkpoint_reuses_archived_work_after_catalog_refresh(
     let mut archive_id = Value::Null;
     let mut cuts = Vec::new();
     let mut offset = 0;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         offset += line.len();
-        let v: Value = serde_json::from_str(line)?;
+        let v: Value = serde_json::to_value(decoded?)?;
         let p = &v["payload"];
         if v["type"] == "sampled_instructions" && p["text"] == SAMPLED {
             archived += 1;
@@ -263,20 +266,13 @@ async fn second_model_checkpoint_reuses_archived_work_after_catalog_refresh(
 
 fn without_compaction_decision(raw: &str) -> Result<String> {
     let mut legacy = String::new();
-    for line in raw.split_inclusive('\n') {
-        let mut record: RolloutLine = serde_json::from_str(line)?;
-        if let RolloutItem::PostTurnCompletionReviewState(state) = &mut record.item
-            && state
-                .as_object_mut()
-                .unwrap()
-                .remove("pending_compaction")
-                .is_some()
-        {
-            legacy.push_str(&serde_json::to_string(&record)?);
-            legacy.push('\n');
-        } else {
-            legacy.push_str(line);
+    for line in codex_core::RolloutRecorder::decoded_lines(raw) {
+        let mut record = line?;
+        if let RolloutItem::PostTurnCompletionReviewState(state) = &mut record.item {
+            state.as_object_mut().unwrap().remove("pending_compaction");
         }
+        legacy.push_str(&serde_json::to_string(&record)?);
+        legacy.push('\n');
     }
     Ok(legacy)
 }
@@ -473,9 +469,12 @@ fn preturn_replay_cuts(
     let mut installed = None;
     let mut context_items = 0;
     let mut saw_usage = false;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(raw))
+    {
         offset += line.len();
-        match serde_json::from_str::<RolloutLine>(line)?.item {
+        match decoded?.item {
             RolloutItem::PostTurnCompletionReviewState(s)
                 if s["pending_inputs"]
                     .as_array()
@@ -996,9 +995,12 @@ async fn legacy_capture_recovers_inline_and_installs_prepared_skills_once() -> R
     let raw = std::fs::read_to_string(&path)?;
     let mut cutoff = 0;
     let mut accepted = false;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         cutoff += line.len();
-        match serde_json::from_str::<RolloutLine>(line)?.item {
+        match decoded?.item {
             RolloutItem::PostTurnCompletionReviewState(s) => {
                 accepted |= s["pending_inputs"]
                     .as_array()
@@ -1051,9 +1053,12 @@ async fn legacy_capture_recovers_inline_and_installs_prepared_skills_once() -> R
     let mut cuts = Vec::new();
     let mut end = 0;
     let mut installed = false;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         end += line.len();
-        match serde_json::from_str::<RolloutLine>(line)?.item {
+        match decoded?.item {
             RolloutItem::Compacted(saved) => {
                 let reference = saved.checkpoint.unwrap().injected_context.unwrap();
                 assert_eq!(reference.model, DEST);
@@ -1121,14 +1126,13 @@ async fn legacy_capture_recovers_inline_and_installs_prepared_skills_once() -> R
         );
         assert_eq!(ordered(&req), expected);
         shutdown(&resumed.codex).await?;
-        let scope = std::fs::read_to_string(&path)?
-            .lines()
-            .rev()
-            .map(serde_json::from_str::<RolloutLine>)
-            .find_map(|l| match l.unwrap().item {
+        let amended = std::fs::read_to_string(&path)?;
+        let scope = codex_core::RolloutRecorder::decoded_lines(&amended)
+            .filter_map(|l| match l.unwrap().item {
                 RolloutItem::PostTurnCompletionReviewState(s) => Some(s),
                 _ => None,
             })
+            .last()
             .unwrap();
         let selected: Vec<_> = std::iter::once(PROMPT.to_owned())
             .chain(

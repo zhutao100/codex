@@ -907,6 +907,7 @@ fn extract_dynamic_tools(items: &[RolloutItem]) -> Option<Option<Vec<DynamicTool
         | RolloutItem::SampledInstructions { .. }
         | RolloutItem::TokenUsageContext { .. }
         | RolloutItem::PostTurnCompletionReviewState(_)
+        | RolloutItem::PostTurnCompletionReviewDelegate { .. }
         | RolloutItem::EventMsg(_) => None,
     })
 }

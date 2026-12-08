@@ -63,9 +63,12 @@ async fn structured_review_checkpoint_uses_outgoing_tools_live_and_after_restart
     let raw = std::fs::read_to_string(&path)?;
     let mut cut = 0;
     let mut checkpoint = None;
-    for line in raw.split_inclusive('\n') {
+    for (line, decoded) in raw
+        .split_inclusive('\n')
+        .zip(codex_core::RolloutRecorder::decoded_lines(&raw))
+    {
         cut += line.len();
-        let row: codex_protocol::protocol::RolloutLine = serde_json::from_str(line)?;
+        let row: codex_protocol::protocol::RolloutLine = decoded?;
         if let RolloutItem::PostTurnCompletionReviewState(s) = row.item
             && s["pending_compaction"].is_object()
         {

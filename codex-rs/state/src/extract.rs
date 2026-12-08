@@ -26,7 +26,8 @@ pub fn apply_rollout_item(
         | RolloutItem::ToolOutputPolicy { .. }
         | RolloutItem::SampledInstructions { .. }
         | RolloutItem::TokenUsageContext { .. }
-        | RolloutItem::PostTurnCompletionReviewState(_) => {}
+        | RolloutItem::PostTurnCompletionReviewState(_)
+        | RolloutItem::PostTurnCompletionReviewDelegate { .. } => {}
     }
     if metadata.provider_inferred {
         metadata.model_provider = default_provider.to_string();

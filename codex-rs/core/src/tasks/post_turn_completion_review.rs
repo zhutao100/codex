@@ -108,9 +108,18 @@ impl SessionTask for PostTurnCompletionReviewTask {
         )
         .await
         {
-            Ok(receiver) => {
-                process_post_turn_completion_review_events(session.clone(), ctx.clone(), receiver)
-                    .await
+            Ok(delegate) => {
+                sess.record_completion_review_delegate(
+                    &self.ticket,
+                    delegate.session.conversation_id,
+                )
+                .await;
+                process_post_turn_completion_review_events(
+                    session.clone(),
+                    ctx.clone(),
+                    delegate.rx_event,
+                )
+                .await
             }
             Err(err) => {
                 session
@@ -170,7 +179,7 @@ async fn start_post_turn_completion_review_conversation(
     ctx: Arc<TurnContext>,
     completed_turn: &CompletedTurnForReview,
     cancellation_token: CancellationToken,
-) -> Result<async_channel::Receiver<Event>, CodexErr> {
+) -> Result<crate::session::Codex, CodexErr> {
     let instruction_profile = ReviewDelegateInstructionProfile::PostTurnCompletionReview;
     let mut sub_agent_config = configure_review_delegate_config(
         ctx.config.as_ref(),
@@ -274,7 +283,6 @@ async fn start_post_turn_completion_review_conversation(
         Some(InitialHistory::New),
     )
     .await
-    .map(|io| io.rx_event)
 }
 
 async fn process_post_turn_completion_review_events(

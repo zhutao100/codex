@@ -166,8 +166,11 @@ pub(crate) struct RegularTaskSettings {
     windows: WindowsSandboxLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     summary: Option<ReasoningSummaryConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     personality: Option<Personality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     service_tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     schema: Option<Value>,
     /// Refer to the exact sampled bytes without copying instructions into every host checkpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]

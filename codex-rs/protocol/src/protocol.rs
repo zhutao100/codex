@@ -2022,6 +2022,12 @@ pub enum RolloutItem {
     },
     /// Versioned host-owned completion-review metadata, not conversation input.
     PostTurnCompletionReviewState(Value),
+    /// The actual child launched for this attempt, including a restart after pause.
+    PostTurnCompletionReviewDelegate {
+        attempt_id: String,
+        candidate_turn_id: String,
+        thread_id: ThreadId,
+    },
     /// Host-owned usage baseline accounting, not conversation input or a UI event.
     TokenUsageContext {
         info: TokenUsageInfo,

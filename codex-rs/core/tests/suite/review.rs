@@ -658,6 +658,23 @@ async fn paused_post_turn_review_continues_review_delegate_not_parent_turn() {
     assert!(resumed_delegate_input.contains("finish the change"));
     assert!(resumed_delegate_input.contains("initial done"));
 
+    let links: Vec<_> = read_rollout_lines(&codex.rollout_path().unwrap())
+        .into_iter()
+        .filter_map(|line| match line.item {
+            RolloutItem::PostTurnCompletionReviewDelegate {
+                attempt_id,
+                candidate_turn_id,
+                thread_id,
+            } => Some((attempt_id, candidate_turn_id, thread_id)),
+            _ => None,
+        })
+        .collect();
+    let [first, restarted] = links.as_slice() else {
+        panic!("expected both reviewer launches, got {links:?}");
+    };
+    assert_eq!((&first.0, &first.1), (&restarted.0, &restarted.1));
+    assert_ne!(first.2, restarted.2);
+
     let _codex_home_guard = codex_home;
     server.verify().await;
 }
@@ -1907,12 +1924,11 @@ where
 
 #[expect(clippy::expect_used)]
 fn read_rollout_lines(path: &std::path::Path) -> Vec<RolloutLine> {
-    std::fs::read_to_string(path)
-        .expect("read rollout file")
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).expect("rollout line"))
-        .collect()
+    codex_core::RolloutRecorder::decoded_lines(
+        &std::fs::read_to_string(path).expect("read rollout file"),
+    )
+    .map(|line| line.expect("rollout line"))
+    .collect()
 }
 
 #[expect(clippy::expect_used)]
@@ -1956,6 +1972,7 @@ fn rollout_event_count(lines: &[RolloutLine], predicate: impl Fn(&EventMsg) -> b
             | RolloutItem::ResponseItem(_)
             | RolloutItem::Compacted(_)
             | RolloutItem::PostTurnCompletionReviewState(_)
+            | RolloutItem::PostTurnCompletionReviewDelegate { .. }
             | RolloutItem::ToolOutputPolicy { .. }
             | RolloutItem::ContextSeed { .. }
             | RolloutItem::SampledInstructions { .. }
