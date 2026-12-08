@@ -618,6 +618,11 @@ async fn continue_offers_legacy_capped_advice_and_applies_it_only_on_confirmatio
         vec![
             RolloutItem::PostTurnCompletionReviewState(reserved),
             old_turn,
+            RolloutItem::PostTurnCompletionReviewDelegate {
+                attempt_id: attempt_id.into(),
+                candidate_turn_id: episode["turn_id"].as_str().unwrap().into(),
+                thread_id: codex_protocol::ThreadId::new(),
+            },
             review_result,
             RolloutItem::PostTurnCompletionReviewState(finished),
         ],

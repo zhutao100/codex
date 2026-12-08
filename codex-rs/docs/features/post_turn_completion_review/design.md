@@ -78,7 +78,7 @@ Only a new root session or trusted host metadata establishes exact request scope
 
 Human clarification currently invalidates complete review coverage before its answer reaches the main task. Preserve that invalidation through restart and full-history forks; arbitrary tool-output JSON is not a trusted question/answer frame. Nontext input likewise cannot become a claimed complete text-only projection.
 
-Keep reservation causes distinct: running task, missing candidate, pending input, unavailable provenance and write failure have different recovery paths. Replay recognizes the former cap only when an automatic reservation, review entry, actionable exit and matching cleared checkpoint appear together. It restores that advisory as Deferred using the resume-selected main model; it does not infer exact scope from a verdict or from assistant history. Rollback, superseding input and uncertain provenance still invalidate advice.
+Keep reservation causes distinct: running task, missing candidate, pending input, unavailable provenance and write failure have different recovery paths. Replay recognizes the former cap only when an automatic reservation, review entry, actionable exit and matching cleared checkpoint appear together, ignoring only delegate audit links. It restores that advisory as Deferred using the resume-selected main model; it does not infer exact scope from a verdict or from assistant history. Rollback, superseding input and uncertain provenance still invalidate advice.
 
 ## Design choices
 

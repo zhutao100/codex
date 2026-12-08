@@ -585,12 +585,15 @@ fn legacy_capped_handoff(
     finished: &CompletionReviewState,
     model: &str,
 ) -> Option<ReviewHandoff> {
+    let mut tail = prefix
+        .iter()
+        .rev()
+        .filter(|item| !matches!(item, RolloutItem::PostTurnCompletionReviewDelegate { .. }));
     let [
-        ..,
-        RolloutItem::PostTurnCompletionReviewState(reserved),
-        RolloutItem::EventMsg(EventMsg::EnteredReviewMode(_)),
         RolloutItem::EventMsg(EventMsg::ExitedReviewMode(exit)),
-    ] = prefix
+        RolloutItem::EventMsg(EventMsg::EnteredReviewMode(_)),
+        RolloutItem::PostTurnCompletionReviewState(reserved),
+    ] = [tail.next()?, tail.next()?, tail.next()?]
     else {
         return None;
     };
