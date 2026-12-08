@@ -4657,19 +4657,26 @@ model_provider = "missing-provider"
         Ok(())
     }
 
-    #[test]
-    fn review_model_keys_under_model_overlay_entry_are_rejected() -> std::io::Result<()> {
+    #[test_case::test_case("[model_overlay]", "model_overlay"; "global overlay")]
+    #[test_case::test_case(
+        "[[model_overlay.models]]\nslug = \"gpt-5.5\"",
+        "model_overlay.models[slug=gpt-5.5]"; "model entry"
+    )]
+    fn review_model_keys_under_model_overlay_are_rejected(
+        section: &str,
+        context: &str,
+    ) -> std::io::Result<()> {
         let codex_home = TempDir::new()?;
-        let cfg: ConfigToml = toml::from_str(
+        let cfg: ConfigToml = toml::from_str(&format!(
             r#"
 model = "gpt-5.5"
 
-[[model_overlay.models]]
-slug = "gpt-5.5"
+{section}
 review_model = "external-reviewer"
 review_model_provider = "external-review"
-"#,
-        )
+review_model_reasoning_effort = "max"
+"#
+        ))
         .expect("TOML deserialization should keep misplaced fields for validation");
 
         let err = Config::load_from_base_config_with_overrides(
@@ -4680,10 +4687,11 @@ review_model_provider = "external-review"
         .expect_err("misplaced review fields should be rejected");
 
         let message = err.to_string();
-        assert!(message.contains("review_model"));
-        assert!(message.contains("review_model_provider"));
+        assert!(message.contains("`review_model`"));
+        assert!(message.contains("`review_model_provider`"));
+        assert!(message.contains("`review_model_reasoning_effort`"));
         assert!(message.contains("top level"));
-        assert!(message.contains("model_overlay.models[slug=gpt-5.5]"));
+        assert!(message.contains(&format!("not under `{context}`")));
         Ok(())
     }
 

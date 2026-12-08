@@ -352,6 +352,9 @@ pub struct ModelOverlayToml {
     #[serde(default, skip_serializing)]
     #[schemars(skip)]
     pub review_model_provider: Option<toml::Value>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub review_model_reasoning_effort: Option<toml::Value>,
 }
 
 impl ModelOverlayToml {
@@ -360,6 +363,7 @@ impl ModelOverlayToml {
             "model_overlay",
             self.review_model.as_ref(),
             self.review_model_provider.as_ref(),
+            self.review_model_reasoning_effort.as_ref(),
         )?;
         let final_instruction_override = resolve_text_field(
             self.final_instruction_override,
@@ -396,6 +400,9 @@ pub struct ModelOverlayEntryToml {
     #[serde(default, skip_serializing)]
     #[schemars(skip)]
     pub review_model_provider: Option<toml::Value>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub review_model_reasoning_effort: Option<toml::Value>,
 }
 
 impl ModelOverlayEntryToml {
@@ -422,6 +429,7 @@ impl ModelOverlayEntryToml {
             &context,
             self.review_model.as_ref(),
             self.review_model_provider.as_ref(),
+            self.review_model_reasoning_effort.as_ref(),
         )?;
         let model_provider = self
             .model_provider
@@ -447,6 +455,7 @@ fn reject_misplaced_review_fields(
     context: &str,
     review_model: Option<&toml::Value>,
     review_model_provider: Option<&toml::Value>,
+    review_model_reasoning_effort: Option<&toml::Value>,
 ) -> io::Result<()> {
     let mut fields = Vec::new();
     if review_model.is_some() {
@@ -454,6 +463,9 @@ fn reject_misplaced_review_fields(
     }
     if review_model_provider.is_some() {
         fields.push("review_model_provider");
+    }
+    if review_model_reasoning_effort.is_some() {
+        fields.push("review_model_reasoning_effort");
     }
     if fields.is_empty() {
         return Ok(());

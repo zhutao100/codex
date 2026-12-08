@@ -23,6 +23,7 @@ use codex_core::protocol::RolloutItem;
 use codex_core::protocol::RolloutLine;
 use codex_core::protocol::TurnContinuationSource;
 use codex_core::review_format::render_review_output_text;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::user_input::UserInput;
 use core_test_support::load_sse_fixture_with_id_from_str;
 use core_test_support::responses::ResponseMock;
@@ -998,7 +999,7 @@ async fn review_rollout_omits_forwarded_delegate_transcript() {
     server.verify().await;
 }
 
-#[test_case::test_case("", "xhigh"; "inherits main reasoning effort")]
+#[test_case::test_case("", "xhigh"; "inherits updated main reasoning effort")]
 #[test_case::test_case(r#"review_model_reasoning_effort = "max""#, "max"; "overrides reasoning effort")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn review_uses_custom_review_model_from_config(
@@ -1018,7 +1019,7 @@ async fn review_uses_custom_review_model_from_config(
         format!(
             r#"
 model = "fixture-main-model"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "high"
 model_supports_reasoning_summaries = true
 review_model = "gpt-5.1"
 {review_effort_setting}
@@ -1028,6 +1029,21 @@ review_model = "gpt-5.1"
     .unwrap();
     let codex = new_conversation_for_server(&server, codex_home.clone(), |_| {}).await;
 
+    codex
+        .submit(Op::OverrideTurnContext {
+            cwd: None,
+            approval_policy: None,
+            sandbox_policy: None,
+            windows_sandbox_level: None,
+            model: None,
+            effort: Some(Some(ReasoningEffort::XHigh)),
+            summary: None,
+            collaboration_mode: None,
+            personality: None,
+            service_tier: None,
+        })
+        .await
+        .unwrap();
     codex
         .submit(Op::Review {
             review_request: ReviewRequest {

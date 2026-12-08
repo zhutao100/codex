@@ -27,14 +27,14 @@ visibility = "list"
 context_window = 200000
 ```
 
-The endpoint and context window are examples to replace with the provider's actual contract. An explicit top-level `review_model_provider = "review-service"` overrides the overlay binding. Placing `review_model` or `review_model_provider` under `model_overlay` or a model entry is rejected with a targeted TOML-scoping error.
+The endpoint and context window are examples to replace with the provider's actual contract. An explicit top-level `review_model_provider = "review-service"` overrides the overlay binding. Placing `review_model`, `review_model_provider`, or `review_model_reasoning_effort` under `model_overlay` or a model entry is rejected with a targeted TOML-scoping error.
 
 ## Resolution and isolation
 
 |Choice|Resolution|
 |---|---|
 |Review model|`review_model`, otherwise the parent turn's model.|
-|Review reasoning effort|`review_model_reasoning_effort`, otherwise the inherited `model_reasoning_effort`. If neither is set, the review model keeps its normal default behavior.|
+|Review reasoning effort|`review_model_reasoning_effort`, otherwise the parent's active `model_reasoning_effort`, including live changes. If neither is set, the review model keeps its normal default behavior.|
 |Review provider|Explicit `review_model_provider`, otherwise the selected model's exact overlay binding when overlay routing is enabled, otherwise the inherited provider.|
 |Explicit task provider|Pins the cloned delegate config, so the model overlay cannot redirect it. Unknown provider ids surface an error.|
 |Secondary model metadata|Use a local model overlay. Provider-selected inline delegates disable remote model refresh and reuse the existing metadata manager.|

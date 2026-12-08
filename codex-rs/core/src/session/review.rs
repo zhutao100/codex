@@ -9,7 +9,7 @@ pub(super) async fn spawn_review_thread(
     sub_id: String,
     resolved: crate::review_prompts::ResolvedReviewRequest,
 ) {
-    let per_turn_config = configure_review_delegate_config(
+    let mut per_turn_config = configure_review_delegate_config(
         config.as_ref(),
         parent_turn_context.model_info.slug.as_str(),
         ReviewDelegateConfigParams {
@@ -25,7 +25,6 @@ pub(super) async fn spawn_review_thread(
             .review_model
             .clone()
             .or_else(|| Some(parent_turn_context.model_info.slug.clone()));
-        fallback.model_reasoning_effort = config.review_reasoning_effort();
         fallback.web_search_mode = Some(WebSearchMode::Disabled);
         fallback.resolve_child_model_limits(
             Some(&parent_turn_context.model_info.slug),
@@ -38,6 +37,8 @@ pub(super) async fn spawn_review_thread(
             .disable(Feature::Collab);
         fallback
     });
+    // The session-start config does not track live changes to the main effort.
+    per_turn_config.model_reasoning_effort = parent_turn_context.config.review_reasoning_effort();
     let model = per_turn_config
         .model
         .clone()
