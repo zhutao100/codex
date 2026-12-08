@@ -570,6 +570,7 @@ mod tests {
     use crate::models_manager::overlay::ModelOverlay;
     use crate::models_manager::overlay::ModelOverlayEntry;
     use chrono::Utc;
+    use codex_protocol::openai_models::ModelMessages;
     use codex_protocol::openai_models::ModelsResponse;
     use core_test_support::responses::mount_models_once;
     use pretty_assertions::assert_eq;
@@ -699,8 +700,19 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_available_models_uses_cache_when_fresh() {
+        core_test_support::skip_if_no_network_unless_localhost!();
+
         let server = MockServer::start().await;
-        let remote_models = vec![remote_model("cached", "Cached", 5)];
+        let mut remote_models = vec![
+            remote_model("cached", "Cached", 5),
+            remote_model("cached-alt", "Cached Alternative", 6),
+        ];
+        for model in &mut remote_models {
+            model.model_messages = Some(ModelMessages {
+                instructions_template: Some(model.base_instructions.clone()),
+                instructions_variables: None,
+            });
+        }
         let models_mock = mount_models_once(
             &server,
             ModelsResponse {
@@ -718,21 +730,27 @@ mod tests {
         let auth_manager =
             AuthManager::from_auth_for_testing(CodexAuth::create_dummy_chatgpt_auth_for_testing());
         let provider = provider_for(server.uri());
-        let manager =
-            ModelsManager::with_provider(codex_home.path().to_path_buf(), auth_manager, provider);
+        let manager = ModelsManager::with_provider(
+            codex_home.path().to_path_buf(),
+            Arc::clone(&auth_manager),
+            provider.clone(),
+        );
 
         manager
             .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
             .await
             .expect("first refresh succeeds");
-        assert_models_contain(&manager.get_remote_models().await, &remote_models);
+        let catalog = manager.get_remote_models().await;
+        assert_models_contain(&catalog, &remote_models);
 
-        // Second call should read from cache and avoid the network.
-        manager
+        // A new manager should rehydrate the full catalog without reaching the network.
+        let restarted =
+            ModelsManager::with_provider(codex_home.path().to_path_buf(), auth_manager, provider);
+        restarted
             .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
             .await
             .expect("cached refresh succeeds");
-        assert_models_contain(&manager.get_remote_models().await, &remote_models);
+        assert_eq!(restarted.get_remote_models().await, catalog);
         assert_eq!(
             models_mock.requests().len(),
             1,

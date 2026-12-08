@@ -35,16 +35,35 @@ The disk TTL is five minutes. A changed response ETag triggers refresh; a matchi
 
 The direct TUI's worker refreshes immediately, then waits 270 seconds after each refresh. Stopping the worker cancels future refreshes, not publication or persistence of an in-flight fetch. Cache-first lookup and stale compatible lookup on an unknown OpenAI slug remain independent of polling.
 
+## Disk snapshot
+
+[`models_cache.json`](../../core/src/models_manager/cache.rs) contains the parsed remote `models` array plus `fetched_at`, `client_version` and the response ETag when supplied. It does not store bundled-only records, a default or selected model marker, or local overlays. The manager seeds from the bundle, replaces matching slugs with remote records and appends new slugs. Picker filtering and default selection by priority happen after that merge; a configured model selects a slug without pinning its metadata.
+
+The disk writer uses JSON with two-space indentation. It omits a per-model `base_instructions` only when it exactly matches `model_messages.instructions_template`; a distinct fallback is still observable when an overlay clears the template. A repeated template is written as a zero-based index into the original `models` array, pointing to its first occurrence. Loading resolves these references and restores any omitted base from the raw template before merging or applying overlays. Nothing is reconstructed from bundled prompt text.
+
+Existing caches with inline instructions or single-line JSON remain readable and are written in the indented, deduplicated format on a successful refresh or ETag TTL renewal. Disk references are private to this build; older or upstream binaries may reject them and refresh their own cache. Neither `/models` nor bundled `models.json` uses disk references.
+
 ## Refresh procedure
 
 The bundle covers GPT-6.2 Sol and Astra for explicit selection without discovery. It preserves their instruction templates as both template and legacy base, and retains context and reasoning metadata; it does not select code mode, a Lite transport, or unregistered tools. Offline default selection remains GPT-6.1 Sol.
 
 The exact Sol and Astra templates include guidance to batch searches with `functions.exec` and `Promise.allSettled`. This build exposes direct tools, not that JavaScript tool. Offline selection preserves the catalog text and request settings; it does not make every directive in the template actionable.
 
-1. Extract only the `models` array from a server-populated cache into the bundled `{"models": [...]}` object. Leave cache timestamps, ETags and local state out of the catalog.
+1. Extract only the `models` array from a server-populated cache into the bundled `{"models": [...]}` object. Resolve references before filtering or sorting the records, and restore omitted bases. Leave cache timestamps, ETags and local state out of the catalog.
 2. Project records to the supported schema before bundling. Preserve supported metadata and exact instruction text; inspect structured summaries rather than dumping full prompts. Keep base and template distinct until their consolidation can preserve [overlay fallback](model-overlay.md#effective-instructions) without a parallel compatibility path.
 3. Update affected selectors, examples and snapshots; remove unused retired prompt assets. Check [custom model overlays](model-overlay.md) when changing metadata/instruction resolution.
 4. Check offline presets, discovery/cache behavior, naming requests and the affected picker/app-server model-list tests.
+
+To expand either disk layout for step 1:
+
+```jq
+.models as $models | {models: [$models[] |
+  if (.model_messages.instructions_template | type) == "number" then
+    .model_messages.instructions_template = $models[.model_messages.instructions_template].model_messages.instructions_template
+  else . end |
+  if has("base_instructions") then . else .base_instructions = .model_messages.instructions_template end
+]}
+```
 
 ## Test entry points
 
@@ -52,6 +71,7 @@ The exact Sol and Astra templates include guidance to batch searches with `funct
 |---|---|
 |Catalog conversion and one picker default|[Model presets](../../core/src/models_manager/model_presets.rs)|
 |Compile-time version and suffix removal|[Version tests](../../core/src/models_manager/version_tests.rs)|
+|Indented, deduplicated disk format, legacy cache read and lossless renewal|[Disk cache tests](../../core/src/models_manager/cache.rs)|
 |Query/cache version, ETag renewal and summary defaults|[Cache TTL suite](../../core/tests/suite/models_cache_ttl.rs)|
 |ETag refresh, same-socket reuse and reconnect|[Response ETag suite](../../core/tests/suite/models_etag_responses.rs)|
 |Naming selection and private request instructions|[Auto-rename suite](../../core/tests/suite/auto_rename_thread.rs)|
