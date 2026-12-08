@@ -137,6 +137,9 @@ pub struct Config {
     /// Model used specifically for review sessions.
     pub review_model: Option<String>,
 
+    /// Reasoning effort override for review sessions.
+    pub review_model_reasoning_effort: Option<ReasoningEffort>,
+
     /// Provider used specifically for review sessions.
     pub review_model_provider: Option<String>,
 
@@ -606,6 +609,11 @@ impl Config {
         Ok((self.model_provider_id.clone(), self.model_provider.clone()))
     }
 
+    pub(crate) fn review_reasoning_effort(&self) -> Option<ReasoningEffort> {
+        self.review_model_reasoning_effort
+            .or(self.model_reasoning_effort)
+    }
+
     pub fn apply_review_model_overrides(&mut self) -> Result<(), CodexErr> {
         let parent_model = self.model.clone();
         let parent_provider = self.model_provider_id.clone();
@@ -615,6 +623,7 @@ impl Config {
         if let Some(provider_id) = self.review_model_provider.clone() {
             self.apply_model_provider_id(&provider_id)?;
         }
+        self.model_reasoning_effort = self.review_reasoning_effort();
         self.resolve_child_model_limits(parent_model.as_deref(), &parent_provider);
         Ok(())
     }
@@ -989,6 +998,9 @@ pub struct ConfigToml {
     pub model: Option<String>,
     /// Review model override used by the `/review` feature.
     pub review_model: Option<String>,
+
+    /// Reasoning effort for reviews. If omitted, uses `model_reasoning_effort`.
+    pub review_model_reasoning_effort: Option<ReasoningEffort>,
 
     /// Review model provider override used by the `/review` feature.
     pub review_model_provider: Option<String>,
@@ -1862,6 +1874,7 @@ impl Config {
             bounded_explorer: false,
             model,
             review_model,
+            review_model_reasoning_effort: cfg.review_model_reasoning_effort,
             review_model_provider,
             model_context_window: cfg.model_context_window,
             model_auto_compact_token_limit: cfg.model_auto_compact_token_limit,
@@ -4803,6 +4816,7 @@ model_verbosity = "high"
                 bounded_explorer: false,
                 model: Some("o3".to_string()),
                 review_model: None,
+                review_model_reasoning_effort: None,
                 review_model_provider: None,
                 model_context_window: None,
                 model_auto_compact_token_limit: None,
@@ -4911,6 +4925,7 @@ model_verbosity = "high"
             bounded_explorer: false,
             model: Some("gpt-3.5-turbo".to_string()),
             review_model: None,
+            review_model_reasoning_effort: None,
             review_model_provider: None,
             model_context_window: None,
             model_auto_compact_token_limit: None,
@@ -5034,6 +5049,7 @@ model_verbosity = "high"
             bounded_explorer: false,
             model: Some("o3".to_string()),
             review_model: None,
+            review_model_reasoning_effort: None,
             review_model_provider: None,
             model_context_window: None,
             model_auto_compact_token_limit: None,
@@ -5143,6 +5159,7 @@ model_verbosity = "high"
             bounded_explorer: false,
             model: Some("gpt-5.1".to_string()),
             review_model: None,
+            review_model_reasoning_effort: None,
             review_model_provider: None,
             model_context_window: None,
             model_auto_compact_token_limit: None,

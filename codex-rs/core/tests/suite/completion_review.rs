@@ -5,6 +5,7 @@ use codex_core::features::Feature;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::CompactedItem;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
@@ -368,6 +369,8 @@ async fn automatic_clean_review_checkpoints_admission_sampling_and_review() {
     .await;
     let home = Arc::new(TempDir::new().unwrap());
     let codex = new_conversation_for_server(&server, home.clone(), |config| {
+        config.model_reasoning_effort = Some(ReasoningEffort::XHigh);
+        config.review_model_reasoning_effort = Some(ReasoningEffort::Max);
         config
             .features
             .enable(Feature::AutoPostTurnCompletionReview);
@@ -385,6 +388,8 @@ async fn automatic_clean_review_checkpoints_admission_sampling_and_review() {
 
     let requests = requests.requests();
     assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body_json()["reasoning"]["effort"], "xhigh");
+    assert_eq!(requests[1].body_json()["reasoning"]["effort"], "max");
     let review_packet = packet(&requests[1]);
     assert!(review_packet.contains("complete request"));
     assert_eq!(review_packet.matches("complete answer").count(), 1);

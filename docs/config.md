@@ -68,10 +68,7 @@ supports_websockets = false
 
 Use `model_overlay` for metadata when `review_model` is not an OpenAI-listed model. The delegate request uses the provider's `env_key` bearer token and does not mutate the primary session auth.
 
-`review_model` and `review_model_provider` are top-level keys. In TOML, keys
-after `[model_overlay]`, `[[model_overlay.models]]`, or
-`[model_providers.<id>]` belong to that table until the next table header, so
-put review keys before table sections.
+Put review settings at the top level, before any TOML table. See [review configuration](../codex-rs/docs/features/review-provider.md#configuration) for the optional `review_model_reasoning_effort` override.
 
 ## Service Tier
 

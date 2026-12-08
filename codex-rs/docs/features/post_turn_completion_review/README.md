@@ -13,7 +13,7 @@ Independent review of completed work and the exact latest main answer. Read this
 
 - Manual: `/review-completed-turn` after completed main work.
 - Automatic: `[features].auto_post_turn_completion_review = true`; disabled by default.
-- `review_model` and `review_model_provider` use the same resolution as ordinary `/review`.
+- The review model, provider, and reasoning effort use the [same settings as ordinary `/review`](../review-provider.md#configuration).
 - Each reviewer starts a fresh thread in the candidate's completed-task directory, with a read-only sandbox, no approval escalation, disabled web search and disabled collaboration.
 - The public result is `{ "evaluation": "...", "fix_actions_advised": true }`: evaluation must be nonempty and the advice flag must be a boolean.
 

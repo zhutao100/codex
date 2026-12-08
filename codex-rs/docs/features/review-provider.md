@@ -1,13 +1,15 @@
-# Review model and provider selection
+# Review model, provider, and reasoning effort
 
-Use this when changing `/review`, `/review-completed-turn`, or detached review routing. The shared configuration selects a review model/provider without changing the parent's model selection or account auth manager. See [completion review](post_turn_completion_review/README.md) for the separate review lifecycle and provenance contract.
+Use this when changing `/review`, `/review-completed-turn`, or detached review routing. The shared configuration selects a review model, provider, and reasoning effort without changing the parent's settings or account auth manager. See [completion review](post_turn_completion_review/README.md) for the separate review lifecycle and provenance contract.
 
 ## Configuration
 
 Set review keys at the top level, before any TOML table header:
 
 ```toml
+model_reasoning_effort = "xhigh"
 review_model = "custom-reviewer"
+review_model_reasoning_effort = "max"
 
 [model_providers.review-service]
 name = "Review service"
@@ -25,13 +27,14 @@ visibility = "list"
 context_window = 200000
 ```
 
-The endpoint and context window are examples to replace with the provider's actual contract. An explicit top-level `review_model_provider = "review-service"` overrides the overlay binding. Placing either review key under `model_overlay` or a model entry is rejected with a targeted TOML-scoping error.
+The endpoint and context window are examples to replace with the provider's actual contract. An explicit top-level `review_model_provider = "review-service"` overrides the overlay binding. Placing `review_model` or `review_model_provider` under `model_overlay` or a model entry is rejected with a targeted TOML-scoping error.
 
 ## Resolution and isolation
 
 |Choice|Resolution|
 |---|---|
 |Review model|`review_model`, otherwise the parent turn's model.|
+|Review reasoning effort|`review_model_reasoning_effort`, otherwise the inherited `model_reasoning_effort`. If neither is set, the review model keeps its normal default behavior.|
 |Review provider|Explicit `review_model_provider`, otherwise the selected model's exact overlay binding when overlay routing is enabled, otherwise the inherited provider.|
 |Explicit task provider|Pins the cloned delegate config, so the model overlay cannot redirect it. Unknown provider ids surface an error.|
 |Secondary model metadata|Use a local model overlay. Provider-selected inline delegates disable remote model refresh and reuse the existing metadata manager.|
@@ -39,7 +42,7 @@ The endpoint and context window are examples to replace with the provider's actu
 
 Ordinary review and completion review share `configure_review_delegate_config`; their sandbox and instruction profiles differ deliberately. Ordinary review receives the parent turn's sandbox. Completion review requests a read-only policy and the completed candidate's working directory. Both disable web search and recursive collaboration and use the task's host-instruction filename precedence. Read-only temp exceptions, if configured, are applied during session initialization; see [read-only temp directories](read-only-temp.md).
 
-Detached app-server review applies the same configured model/provider overrides before creating its review thread. It remains a distinct thread delivery mode, not a replacement for inline [delegate status](delegate-runtime-status.md).
+Detached app-server review applies the configured model, provider, and reasoning effort overrides before creating its review thread. It remains a distinct thread delivery mode, not a replacement for inline [delegate status](delegate-runtime-status.md).
 
 ## Request authentication
 

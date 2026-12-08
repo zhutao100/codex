@@ -106,6 +106,7 @@ pub(crate) fn configure_review_delegate_config(
         .clone()
         .unwrap_or_else(|| parent_model_slug.to_string());
     sub_agent_config.model = Some(model);
+    sub_agent_config.model_reasoning_effort = parent_config.review_reasoning_effort();
     let provider_id = parent_config
         .review_model_provider
         .as_deref()

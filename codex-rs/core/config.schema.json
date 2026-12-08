@@ -2100,6 +2100,14 @@
       "description": "Review model provider override used by the `/review` feature.",
       "type": "string"
     },
+    "review_model_reasoning_effort": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReasoningEffort"
+        }
+      ],
+      "description": "Reasoning effort for reviews. If omitted, uses `model_reasoning_effort`."
+    },
     "review_prompt_file": {
       "allOf": [
         {

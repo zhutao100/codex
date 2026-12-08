@@ -25,6 +25,7 @@ pub(super) async fn spawn_review_thread(
             .review_model
             .clone()
             .or_else(|| Some(parent_turn_context.model_info.slug.clone()));
+        fallback.model_reasoning_effort = config.review_reasoning_effort();
         fallback.web_search_mode = Some(WebSearchMode::Disabled);
         fallback.resolve_child_model_limits(
             Some(&parent_turn_context.model_info.slug),
