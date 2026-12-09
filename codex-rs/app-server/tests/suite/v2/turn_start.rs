@@ -44,6 +44,8 @@ use codex_protocol::config_types::Settings;
 use codex_protocol::openai_models::ReasoningEffort;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
+#[cfg(unix)]
+use core_test_support::skip_if_no_network_unless_localhost;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -1215,6 +1217,119 @@ async fn turn_start_updates_sandbox_and_cwd_between_turns_v2() -> Result<()> {
     )
     .await??;
 
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn turn_start_round_trips_declared_workspace_tmpdir_roots() -> Result<()> {
+    use codex_app_server_protocol::SandboxPolicy;
+
+    skip_if_no_network_unless_localhost!(Ok(()));
+
+    for explicitly_writable in [false, true] {
+        let fixture = TempDir::new()?;
+        let tmpdir = fixture.path().canonicalize()?.join("tool-temp");
+        let workspace = fixture.path().join("workspace");
+        std::fs::create_dir(&tmpdir)?;
+        std::fs::create_dir(&workspace)?;
+        let temp_path = tmpdir.to_str().expect("UTF-8 temp path");
+        let writable_roots = if explicitly_writable {
+            vec![tmpdir.clone().try_into()?]
+        } else {
+            vec![]
+        };
+
+        let server = responses::start_mock_server().await;
+        let request = responses::mount_sse_once(
+            &server,
+            create_final_assistant_message_sse_response("Done")?,
+        )
+        .await;
+        create_config_toml_with_sandbox(
+            fixture.path(),
+            &server.uri(),
+            "never",
+            &BTreeMap::new(),
+            "workspace-write",
+        )?;
+        let mut mcp =
+            McpProcess::new_with_env(fixture.path(), &[("TMPDIR", Some(temp_path))]).await?;
+        timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
+
+        let start_id = mcp
+            .send_thread_start_request(ThreadStartParams {
+                cwd: Some(workspace.to_string_lossy().into_owned()),
+                config: Some([(
+                    "sandbox_workspace_write".to_string(),
+                    serde_json::json!({"writable_roots": writable_roots, "exclude_slash_tmp": true}),
+                )]
+                .into()),
+                ..Default::default()
+            })
+            .await?;
+        let response = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_response_message(RequestId::Integer(start_id)),
+        )
+        .await??;
+        let ThreadStartResponse {
+            thread,
+            mut sandbox,
+            ..
+        } = to_response(response)?;
+        assert_eq!(
+            sandbox,
+            SandboxPolicy::WorkspaceWrite {
+                writable_roots,
+                network_access: false,
+                exclude_tmpdir_env_var: false,
+                exclude_slash_tmp: true,
+            }
+        );
+        let SandboxPolicy::WorkspaceWrite {
+            exclude_tmpdir_env_var,
+            ..
+        } = &mut sandbox
+        else {
+            unreachable!();
+        };
+        *exclude_tmpdir_env_var = true;
+        let turn_id = mcp
+            .send_turn_start_request(TurnStartParams {
+                thread_id: thread.id,
+                input: vec![V2UserInput::Text {
+                    text: "Continue with the edited policy".to_string(),
+                    text_elements: Vec::new(),
+                }],
+                sandbox_policy: Some(sandbox),
+                ..Default::default()
+            })
+            .await?;
+        timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_response_message(RequestId::Integer(turn_id)),
+        )
+        .await??;
+        timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_notification_message("turn/completed"),
+        )
+        .await??;
+
+        let body = request.single_request().input();
+        let permissions = body
+            .iter()
+            .filter_map(|item| item["content"][0]["text"].as_str())
+            .find(|text| text.starts_with("<permissions instructions>"))
+            .expect("permissions instructions");
+        assert!(!permissions.contains("`$TMPDIR`"), "{permissions}");
+        assert_eq!(
+            permissions.contains(&format!("`{temp_path}`")),
+            explicitly_writable,
+            "{permissions}"
+        );
+    }
     Ok(())
 }
 

@@ -1815,6 +1815,7 @@ impl CodexMessageProcessor {
                     ..
                 } = new_conv;
                 let config_snapshot = thread.config_snapshot().await;
+                let sandbox = thread.declared_sandbox_policy().await.into();
                 let fallback_provider = self.config.model_provider_id.as_str();
 
                 // A bit hacky, but the summary contains a lot of useful information for the thread
@@ -1848,7 +1849,7 @@ impl CodexMessageProcessor {
                     model_provider: config_snapshot.model_provider_id,
                     cwd: config_snapshot.cwd,
                     approval_policy: config_snapshot.approval_policy.into(),
-                    sandbox: config_snapshot.sandbox_policy.into(),
+                    sandbox,
                     reasoning_effort: config_snapshot.reasoning_effort,
                     service_tier: config_snapshot.service_tier,
                 };
@@ -2636,9 +2637,11 @@ impl CodexMessageProcessor {
         {
             Ok(NewThread {
                 thread_id,
+                thread,
                 session_configured,
                 ..
             }) => {
+                let sandbox = thread.declared_sandbox_policy().await.into();
                 let SessionConfiguredEvent {
                     rollout_path,
                     initial_messages,
@@ -2695,7 +2698,7 @@ impl CodexMessageProcessor {
                     model_provider: session_configured.model_provider_id,
                     cwd: session_configured.cwd,
                     approval_policy: session_configured.approval_policy.into(),
-                    sandbox: session_configured.sandbox_policy.into(),
+                    sandbox,
                     reasoning_effort: session_configured.reasoning_effort,
                     service_tier,
                 };
@@ -2820,6 +2823,7 @@ impl CodexMessageProcessor {
 
         let NewThread {
             thread_id,
+            thread,
             session_configured,
             ..
         } = match self
@@ -2847,6 +2851,7 @@ impl CodexMessageProcessor {
             }
         };
 
+        let sandbox = thread.declared_sandbox_policy().await.into();
         let SessionConfiguredEvent {
             rollout_path,
             initial_messages,
@@ -2903,7 +2908,7 @@ impl CodexMessageProcessor {
             model_provider: session_configured.model_provider_id,
             cwd: session_configured.cwd,
             approval_policy: session_configured.approval_policy.into(),
-            sandbox: session_configured.sandbox_policy.into(),
+            sandbox,
             reasoning_effort: session_configured.reasoning_effort,
             service_tier,
         };

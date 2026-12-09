@@ -8077,7 +8077,7 @@
           "description": "Read-only access to the entire file-system, with optional per-session temporary writable roots.",
           "properties": {
             "temp_writable_roots": {
-              "description": "Dedicated temporary directories that remain writable in an otherwise read-only sandbox. Parent temporary directories are not writable.",
+              "description": "Temporary directories that remain writable in an otherwise read-only sandbox, such as a session scratch directory or the configured TMPDIR.",
               "items": {
                 "$ref": "#/definitions/AbsolutePathBuf"
               },

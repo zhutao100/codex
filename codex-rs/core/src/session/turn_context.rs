@@ -1,4 +1,5 @@
 use super::*;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use std::sync::atomic::AtomicBool;
 
 /// The context needed for a single turn of the thread.
@@ -29,6 +30,7 @@ pub(crate) struct TurnContext {
     pub(crate) final_instruction_override: Option<String>,
     pub(crate) approval_policy: AskForApproval,
     pub(crate) sandbox_policy: SandboxPolicy,
+    pub(super) implicit_read_only_tmpdir: Option<AbsolutePathBuf>,
     pub(crate) windows_sandbox_level: WindowsSandboxLevel,
     pub(crate) shell_environment_policy: ShellEnvironmentPolicy,
     pub(crate) tools_config: ToolsConfig,
@@ -215,7 +217,7 @@ impl Session {
         per_turn_config.web_search_mode = Some(resolve_web_search_mode_for_turn(
             per_turn_config.web_search_mode,
             session_configuration.provider.is_azure_responses_endpoint(),
-            session_configuration.sandbox_policy.get(),
+            session_configuration.effective_sandbox_policy(),
         ));
         per_turn_config.features = config.features.clone();
         per_turn_config
@@ -287,7 +289,11 @@ impl Session {
             personality: session_configuration.personality,
             final_instruction_override,
             approval_policy: session_configuration.approval_policy.value(),
-            sandbox_policy: session_configuration.sandbox_policy.get().clone(),
+            sandbox_policy: session_configuration.effective_sandbox_policy().clone(),
+            implicit_read_only_tmpdir: session_configuration
+                .read_only_temp_roots
+                .as_ref()
+                .and_then(|roots| roots.tmpdir.clone()),
             windows_sandbox_level: session_configuration.windows_sandbox_level,
             shell_environment_policy: per_turn_config.shell_environment_policy.clone(),
             tools_config,
@@ -311,7 +317,7 @@ impl Session {
         updates: SessionSettingsUpdate,
     ) -> ConstraintResult<Arc<TurnContext>> {
         let final_output_json_schema = updates.final_output_json_schema.clone();
-        let session_configuration = match self.apply_settings_update(updates).await {
+        let session_configuration = match self.apply_settings_update(&sub_id, updates).await {
             Ok(result) => result,
             Err(err) => {
                 self.send_event_raw(Event {

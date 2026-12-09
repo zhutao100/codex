@@ -1,332 +1,191 @@
 use crate::config::Constrained;
 use crate::config::types::SandboxReadOnlyConfig;
 use crate::protocol::SandboxPolicy;
+use crate::protocol::canonical_tmpdir;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use std::io::ErrorKind;
 use std::path::Path;
-use std::path::PathBuf;
-use uuid::Uuid;
+use tempfile::TempDir;
 
 const TEMP_SUBDIR_PREFIX: &str = "codex-readonly-";
+
+#[derive(Clone, Default)]
+pub(super) struct ReadOnlyTempRoots {
+    scratch: Option<AbsolutePathBuf>,
+    pub(super) tmpdir: Option<AbsolutePathBuf>,
+}
+
+impl ReadOnlyTempRoots {
+    pub(super) fn extend_policy(&self, policy: &mut SandboxPolicy) {
+        if let SandboxPolicy::ReadOnly {
+            temp_writable_roots,
+        } = policy
+        {
+            for root in self.scratch.iter().chain(&self.tmpdir) {
+                if !temp_writable_roots.contains(root) {
+                    temp_writable_roots.push(root.clone());
+                }
+            }
+        }
+    }
+}
 
 pub(super) fn materialize_read_only_temp_writable_roots(
     sandbox_policy: &mut Constrained<SandboxPolicy>,
     config: &SandboxReadOnlyConfig,
-) -> Vec<String> {
-    let tmpdir_env_var = std::env::var_os("TMPDIR").map(PathBuf::from);
-    materialize_read_only_temp_writable_roots_with_parents(
+) -> (ReadOnlyTempRoots, Vec<String>) {
+    let tmpdir = std::env::var_os("TMPDIR");
+    materialize(
         sandbox_policy,
         config,
         Path::new("/tmp"),
-        tmpdir_env_var.as_deref(),
+        tmpdir.as_deref().map(Path::new),
     )
 }
 
-fn materialize_read_only_temp_writable_roots_with_parents(
+fn materialize(
     sandbox_policy: &mut Constrained<SandboxPolicy>,
     config: &SandboxReadOnlyConfig,
-    slash_tmp_parent: &Path,
-    tmpdir_env_var: Option<&Path>,
-) -> Vec<String> {
-    if !matches!(sandbox_policy.get(), SandboxPolicy::ReadOnly { .. })
-        || (!config.writeable_slash_tmp_subdir && !config.writeable_tmpdir_env_var_subdir)
-    {
-        return Vec::new();
-    }
-
-    let suffix = Uuid::new_v4().to_string();
+    slash_tmp: &Path,
+    tmpdir: Option<&Path>,
+) -> (ReadOnlyTempRoots, Vec<String>) {
+    let mut roots = ReadOnlyTempRoots::default();
     let mut warnings = Vec::new();
-    let mut roots = Vec::new();
-    let mut accepted_canonical_paths = Vec::new();
 
+    let mut scratch = None;
     if config.writeable_slash_tmp_subdir {
-        maybe_add_temp_root(
-            "sandbox_read_only.writeable_slash_tmp_subdir",
-            slash_tmp_parent,
-            &suffix,
-            &mut accepted_canonical_paths,
-            &mut roots,
-            &mut warnings,
-        );
-    }
-
-    if config.writeable_tmpdir_env_var_subdir {
-        match tmpdir_env_var {
-            Some(tmpdir) if !tmpdir.as_os_str().is_empty() => maybe_add_temp_root(
-                "sandbox_read_only.writeable_tmpdir_env_var_subdir",
-                tmpdir,
-                &suffix,
-                &mut accepted_canonical_paths,
-                &mut roots,
-                &mut warnings,
-            ),
-            Some(_) => warnings.push(
-                "sandbox_read_only.writeable_tmpdir_env_var_subdir was enabled, but TMPDIR is empty; no TMPDIR writable subdirectory was added."
-                    .to_string(),
-            ),
-            None => warnings.push(
-                "sandbox_read_only.writeable_tmpdir_env_var_subdir was enabled, but TMPDIR is not set; no TMPDIR writable subdirectory was added."
-                    .to_string(),
-            ),
+        match create_scratch_dir(slash_tmp) {
+            Ok((dir, root)) => {
+                roots.scratch = Some(root);
+                scratch = Some(dir);
+            }
+            Err(err) => warnings.push(format!(
+                "sandbox_read_only.writeable_slash_tmp_subdir: Could not create a writable /tmp subdirectory: {err}"
+            )),
         }
     }
 
-    if roots.is_empty() {
-        return warnings;
+    if config.writeable_tmpdir_env_var {
+        if let Some(root) = tmpdir.and_then(canonical_tmpdir) {
+            roots.tmpdir = Some(root);
+        } else {
+            warnings.push(
+                "sandbox_read_only.writeable_tmpdir_env_var: TMPDIR must name an existing absolute directory other than a filesystem root."
+                    .to_string(),
+            );
+        }
     }
 
-    let mut next_policy = sandbox_policy.get().clone();
-    if let SandboxPolicy::ReadOnly {
-        temp_writable_roots,
-    } = &mut next_policy
-    {
-        for root in roots {
-            if !temp_writable_roots.iter().any(|existing| existing == &root) {
-                temp_writable_roots.push(root);
+    if roots.scratch.is_some() || roots.tmpdir.is_some() {
+        let mut policy = sandbox_policy.get().clone();
+        roots.extend_policy(&mut policy);
+        match sandbox_policy.set(policy) {
+            Ok(()) => {
+                if let Some(dir) = scratch {
+                    let _ = dir.keep();
+                }
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "Failed to enable read-only temp writable roots because the sandbox policy was rejected: {err}"
+                ));
+                roots = ReadOnlyTempRoots::default();
             }
         }
     }
-
-    if let Err(err) = sandbox_policy.set(next_policy) {
-        warnings.push(format!(
-            "Failed to enable read-only temp writable roots because the sandbox policy was rejected: {err}"
-        ));
-    }
-
-    warnings
+    (roots, warnings)
 }
 
-fn maybe_add_temp_root(
-    setting_name: &str,
-    parent: &Path,
-    suffix: &str,
-    accepted_canonical_paths: &mut Vec<PathBuf>,
-    roots: &mut Vec<AbsolutePathBuf>,
-    warnings: &mut Vec<String>,
-) {
-    if !parent.is_absolute() {
-        warnings.push(format!(
-            "{setting_name} was enabled, but the temp parent is not an absolute path: {}; no writable subdirectory was added.",
-            parent.display()
-        ));
-        return;
-    }
-
-    let target = parent.join(format!("{TEMP_SUBDIR_PREFIX}{suffix}"));
-    match create_owner_only_dir(&target) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-            let Ok(canonical_target) = target.canonicalize() else {
-                warnings.push(format!(
-                    "{setting_name} was enabled, but the existing temp subdirectory could not be canonicalized: {}; no writable subdirectory was added.",
-                    target.display()
-                ));
-                return;
-            };
-            if !accepted_canonical_paths
-                .iter()
-                .any(|accepted| accepted == &canonical_target)
-            {
-                warnings.push(format!(
-                    "{setting_name} was enabled, but the generated temp subdirectory already exists: {}; no writable subdirectory was added.",
-                    target.display()
-                ));
-                return;
-            }
-        }
-        Err(err) => {
-            warnings.push(format!(
-                "{setting_name} was enabled, but the temp subdirectory could not be created under {}: {err}; no writable subdirectory was added.",
-                parent.display()
-            ));
-            return;
-        }
-    }
-
-    let canonical_root = match target.canonicalize() {
-        Ok(root) => root,
-        Err(err) => {
-            warnings.push(format!(
-                "{setting_name} was enabled, but the temp subdirectory could not be canonicalized: {}: {err}; no writable subdirectory was added.",
-                target.display()
-            ));
-            return;
-        }
-    };
-
-    let absolute_root = match AbsolutePathBuf::from_absolute_path(&canonical_root) {
-        Ok(root) => root,
-        Err(err) => {
-            warnings.push(format!(
-                "{setting_name} was enabled, but the temp subdirectory was not accepted as an absolute path: {}: {err}; no writable subdirectory was added.",
-                canonical_root.display()
-            ));
-            return;
-        }
-    };
-
-    if !accepted_canonical_paths
-        .iter()
-        .any(|accepted| accepted == &canonical_root)
-    {
-        accepted_canonical_paths.push(canonical_root);
-    }
-    if !roots.iter().any(|root| root == &absolute_root) {
-        roots.push(absolute_root);
-    }
-}
-
-fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
+fn create_scratch_dir(parent: &Path) -> std::io::Result<(TempDir, AbsolutePathBuf)> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(TEMP_SUBDIR_PREFIX);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    builder.create(path)
+    let dir = builder.tempdir_in(parent)?;
+    let root = AbsolutePathBuf::from_absolute_path(dir.path().canonicalize()?)?;
+    Ok((dir, root))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-
-    fn read_only_policy() -> Constrained<SandboxPolicy> {
-        Constrained::allow_any(SandboxPolicy::new_read_only_policy())
-    }
 
     #[test]
-    fn materializes_requested_temp_roots() {
-        let slash_tmp = TempDir::new().expect("slash tmp parent");
-        let tmpdir = TempDir::new().expect("tmpdir parent");
-        let mut policy = read_only_policy();
+    fn materializes_short_scratch_path_and_whole_tmpdir() -> anyhow::Result<()> {
+        let slash_tmp = TempDir::new()?;
+        let tmpdir = TempDir::new()?;
+        let mut policy = Constrained::allow_any(SandboxPolicy::new_read_only_policy());
 
-        let warnings = materialize_read_only_temp_writable_roots_with_parents(
+        let (configured_roots, warnings) = materialize(
             &mut policy,
             &SandboxReadOnlyConfig {
                 writeable_slash_tmp_subdir: true,
-                writeable_tmpdir_env_var_subdir: true,
+                writeable_tmpdir_env_var: true,
             },
             slash_tmp.path(),
             Some(tmpdir.path()),
         );
 
-        assert_eq!(warnings, Vec::<String>::new());
-        let SandboxPolicy::ReadOnly {
-            temp_writable_roots,
-        } = policy.get()
-        else {
-            panic!("expected read-only policy");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let roots = policy.get().get_writable_roots_with_cwd(slash_tmp.path());
+        let [scratch, tmpdir_root] = roots.as_slice() else {
+            panic!("expected two writable roots, got {roots:?}");
         };
-        assert_eq!(temp_writable_roots.len(), 2);
-
-        let slash_tmp_parent = slash_tmp
-            .path()
-            .canonicalize()
-            .expect("slash tmp canonical");
-        let tmpdir_parent = tmpdir.path().canonicalize().expect("tmpdir canonical");
-        let slash_tmp_root = temp_writable_roots
-            .iter()
-            .find(|root| root.as_path().starts_with(&slash_tmp_parent))
-            .expect("slash tmp root");
-        let tmpdir_root = temp_writable_roots
-            .iter()
-            .find(|root| root.as_path().starts_with(&tmpdir_parent))
-            .expect("tmpdir root");
-
-        for root in [slash_tmp_root, tmpdir_root] {
-            let path = root.as_path();
-            assert!(path.is_dir(), "{} should exist", path.display());
-            assert!(
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with(TEMP_SUBDIR_PREFIX)),
-                "{} should use the read-only temp prefix",
-                path.display()
-            );
-            #[cfg(unix)]
-            assert_eq!(
-                path.metadata().expect("metadata").permissions().mode() & 0o777,
-                0o700
-            );
+        assert_eq!(configured_roots.scratch.as_ref(), Some(&scratch.root));
+        assert_eq!(configured_roots.tmpdir.as_ref(), Some(&tmpdir_root.root));
+        let scratch = scratch.root.as_path();
+        assert!(scratch.is_dir());
+        assert_eq!(
+            scratch.parent(),
+            Some(slash_tmp.path().canonicalize()?.as_path())
+        );
+        assert!(
+            scratch
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(TEMP_SUBDIR_PREFIX))
+                .is_some_and(|suffix| suffix.len() == 6)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(scratch.metadata()?.permissions().mode() & 0o777, 0o700);
         }
-    }
-
-    #[test]
-    fn deduplicates_canonical_temp_roots() {
-        let temp_parent = TempDir::new().expect("temp parent");
-        let mut policy = read_only_policy();
-
-        let warnings = materialize_read_only_temp_writable_roots_with_parents(
-            &mut policy,
-            &SandboxReadOnlyConfig {
-                writeable_slash_tmp_subdir: true,
-                writeable_tmpdir_env_var_subdir: true,
-            },
-            temp_parent.path(),
-            Some(temp_parent.path()),
-        );
-
-        assert_eq!(warnings, Vec::<String>::new());
-        let SandboxPolicy::ReadOnly {
-            temp_writable_roots,
-        } = policy.get()
-        else {
-            panic!("expected read-only policy");
-        };
-        assert_eq!(temp_writable_roots.len(), 1);
-    }
-
-    #[test]
-    fn relative_tmpdir_fails_closed() {
-        let slash_tmp = TempDir::new().expect("slash tmp parent");
-        let mut policy = read_only_policy();
-
-        let warnings = materialize_read_only_temp_writable_roots_with_parents(
-            &mut policy,
-            &SandboxReadOnlyConfig {
-                writeable_slash_tmp_subdir: false,
-                writeable_tmpdir_env_var_subdir: true,
-            },
-            slash_tmp.path(),
-            Some(Path::new("relative/tmp")),
-        );
-
         assert_eq!(
-            warnings,
-            vec![
-                "sandbox_read_only.writeable_tmpdir_env_var_subdir was enabled, but the temp parent is not an absolute path: relative/tmp; no writable subdirectory was added."
-                    .to_string()
-            ]
+            &tmpdir_root.root,
+            &AbsolutePathBuf::from_absolute_path(tmpdir.path().canonicalize()?)?
         );
-        assert_eq!(policy.get(), &SandboxPolicy::new_read_only_policy());
+        Ok(())
     }
 
     #[test]
-    fn missing_tmpdir_fails_closed() {
-        let slash_tmp = TempDir::new().expect("slash tmp parent");
-        let mut policy = read_only_policy();
-
-        let warnings = materialize_read_only_temp_writable_roots_with_parents(
-            &mut policy,
-            &SandboxReadOnlyConfig {
-                writeable_slash_tmp_subdir: false,
-                writeable_tmpdir_env_var_subdir: true,
-            },
-            slash_tmp.path(),
+    fn unusable_tmpdir_does_not_add_a_writable_root() -> anyhow::Result<()> {
+        let parent = TempDir::new()?;
+        let nonexistent = parent.path().join("missing");
+        for tmpdir in [
             None,
-        );
-
-        assert_eq!(
-            warnings,
-            vec![
-                "sandbox_read_only.writeable_tmpdir_env_var_subdir was enabled, but TMPDIR is not set; no TMPDIR writable subdirectory was added."
-                    .to_string()
-            ]
-        );
-        assert_eq!(policy.get(), &SandboxPolicy::new_read_only_policy());
+            Some(Path::new("")),
+            Some(Path::new("relative/tmp")),
+            Some(&nonexistent),
+        ] {
+            let original = SandboxPolicy::new_read_only_policy();
+            let mut policy = Constrained::allow_any(original.clone());
+            let (roots, warnings) = materialize(
+                &mut policy,
+                &SandboxReadOnlyConfig {
+                    writeable_tmpdir_env_var: true,
+                    ..Default::default()
+                },
+                parent.path(),
+                tmpdir,
+            );
+            assert!(roots.scratch.is_none() && roots.tmpdir.is_none());
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(policy.get(), &original);
+        }
+        Ok(())
     }
 }

@@ -15,10 +15,11 @@ use crate::protocol::COLLABORATION_MODE_CLOSE_TAG;
 use crate::protocol::COLLABORATION_MODE_OPEN_TAG;
 use crate::protocol::NetworkAccess;
 use crate::protocol::SandboxPolicy;
-use crate::protocol::WritableRoot;
+use crate::protocol::matches_canonical_root;
 use crate::user_input::UserInput;
 use codex_execpolicy::Policy;
 use codex_git::GhostCommit;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_image::error::ImageProcessingError;
 use schemars::JsonSchema;
 
@@ -390,28 +391,55 @@ impl DeveloperInstructions {
         exec_policy: &Policy,
         cwd: &Path,
     ) -> Self {
+        Self::from_policy_with_read_only_tmpdir(
+            sandbox_policy,
+            approval_policy,
+            exec_policy,
+            cwd,
+            None,
+        )
+    }
+
+    /// Omits a materialized implicit read-only TMPDIR grant, including aliases, from the message.
+    pub fn from_policy_with_read_only_tmpdir(
+        sandbox_policy: &SandboxPolicy,
+        approval_policy: AskForApproval,
+        exec_policy: &Policy,
+        cwd: &Path,
+        implicit_read_only_tmpdir: Option<&AbsolutePathBuf>,
+    ) -> Self {
         let network_access = if sandbox_policy.has_full_network_access() {
             NetworkAccess::Enabled
         } else {
             NetworkAccess::Restricted
         };
 
-        let (sandbox_mode, writable_roots) = match sandbox_policy {
-            SandboxPolicy::DangerFullAccess => (SandboxMode::DangerFullAccess, None),
+        let (sandbox_mode, writable_roots, show_tmpdir) = match sandbox_policy {
+            SandboxPolicy::DangerFullAccess | SandboxPolicy::ExternalSandbox { .. } => {
+                (SandboxMode::DangerFullAccess, Vec::new(), false)
+            }
             SandboxPolicy::ReadOnly {
                 temp_writable_roots,
             } => {
-                let writable_roots = if temp_writable_roots.is_empty() {
-                    None
-                } else {
-                    Some(sandbox_policy.get_writable_roots_with_cwd(cwd))
-                };
-                (SandboxMode::ReadOnly, writable_roots)
+                let roots: Vec<_> = temp_writable_roots
+                    .iter()
+                    .filter(|root| {
+                        !implicit_read_only_tmpdir
+                            .is_some_and(|tmpdir| matches_canonical_root(root, tmpdir))
+                    })
+                    .map(|root| format!("`{}`", root.display()))
+                    .collect();
+                (SandboxMode::ReadOnly, roots, false)
             }
-            SandboxPolicy::ExternalSandbox { .. } => (SandboxMode::DangerFullAccess, None),
             SandboxPolicy::WorkspaceWrite { .. } => {
-                let roots = sandbox_policy.get_writable_roots_with_cwd(cwd);
-                (SandboxMode::WorkspaceWrite, Some(roots))
+                let tmpdir = sandbox_policy.workspace_write_tmpdir();
+                let roots = sandbox_policy
+                    .get_writable_roots_with_cwd(cwd)
+                    .into_iter()
+                    .filter(|root| Some(&root.root) != tmpdir.as_ref())
+                    .map(|root| format!("`{}`", root.root.display()))
+                    .collect();
+                (SandboxMode::WorkspaceWrite, roots, tmpdir.is_some())
             }
         };
 
@@ -421,6 +449,7 @@ impl DeveloperInstructions {
             approval_policy,
             exec_policy,
             writable_roots,
+            show_tmpdir,
         )
     }
 
@@ -443,7 +472,8 @@ impl DeveloperInstructions {
         network_access: NetworkAccess,
         approval_policy: AskForApproval,
         exec_policy: &Policy,
-        writable_roots: Option<Vec<WritableRoot>>,
+        writable_roots: Vec<String>,
+        show_tmpdir: bool,
     ) -> Self {
         let start_tag = DeveloperInstructions::new("<permissions instructions>");
         let end_tag = DeveloperInstructions::new("</permissions instructions>");
@@ -457,39 +487,33 @@ impl DeveloperInstructions {
                 sandbox_mode,
                 writable_roots,
             ))
+            .concat(DeveloperInstructions::new(if show_tmpdir {
+                "`$TMPDIR` is also writable."
+            } else {
+                ""
+            }))
             .concat(end_tag)
     }
 
-    fn from_writable_roots(
-        sandbox_mode: SandboxMode,
-        writable_roots: Option<Vec<WritableRoot>>,
-    ) -> Self {
-        let Some(roots) = writable_roots else {
-            return DeveloperInstructions::new("");
-        };
-
+    fn from_writable_roots(sandbox_mode: SandboxMode, roots: Vec<String>) -> Self {
         if roots.is_empty() {
             return DeveloperInstructions::new("");
         }
 
-        let roots_list: Vec<String> = roots
-            .iter()
-            .map(|r| format!("`{}`", r.root.to_string_lossy()))
-            .collect();
         if matches!(sandbox_mode, SandboxMode::ReadOnly) {
-            let roots_text = roots_list
+            let roots_text = roots
                 .iter()
                 .map(|root| format!("\n- {root}"))
                 .collect::<String>();
             return DeveloperInstructions::new(format!(
-                " Filesystem access is read-only except for these dedicated session temp directories:{roots_text}\nYou may write inside those exact directories. Do not write to other paths under /tmp or $TMPDIR."
+                " These dedicated session temp directories are writable:{roots_text}"
             ));
         }
 
-        let text = if roots_list.len() == 1 {
-            format!(" The writable root is {}.", roots_list[0])
+        let text = if roots.len() == 1 {
+            format!(" The writable root is {}.", roots[0])
         } else {
-            format!(" The writable roots are {}.", roots_list.join(", "))
+            format!(" The writable roots are {}.", roots.join(", "))
         };
         DeveloperInstructions::new(text)
     }
@@ -1184,7 +1208,6 @@ mod tests {
     use crate::protocol::AskForApproval;
     use anyhow::Result;
     use codex_execpolicy::Policy;
-    use codex_utils_absolute_path::AbsolutePathBuf;
     use pretty_assertions::assert_eq;
     use std::path::PathBuf;
     use tempfile::tempdir;
@@ -1334,7 +1357,8 @@ mod tests {
             NetworkAccess::Enabled,
             AskForApproval::OnRequest,
             &Policy::empty(),
-            None,
+            Vec::new(),
+            false,
         );
 
         let text = instructions.into_text();
@@ -1366,31 +1390,53 @@ mod tests {
         let text = instructions.into_text();
         assert!(text.contains("Network access is enabled."));
         assert!(text.contains("`approval_policy` is `unless-trusted`"));
+        if let Some(tmpdir) = policy.workspace_write_tmpdir() {
+            assert!(text.contains("`$TMPDIR` is also writable."));
+            assert!(!text.contains(&format!("`{}`", tmpdir.display())));
+        }
     }
 
     #[test]
     fn builds_permissions_from_read_only_policy_with_temp_roots() -> Result<()> {
         let root = AbsolutePathBuf::from_absolute_path("/private/tmp/codex-readonly-test")?;
-        let policy = SandboxPolicy::read_only_with_temp_writable_roots(vec![root.clone()]);
+        let fixture = tempfile::tempdir()?;
+        let tmpdir = AbsolutePathBuf::from_absolute_path(fixture.path().canonicalize()?)?;
+        #[cfg(unix)]
+        let alias = {
+            let alias = fixture.path().join("alias");
+            std::os::unix::fs::symlink(tmpdir.as_path(), &alias)?;
+            alias
+        };
+        let policy = SandboxPolicy::read_only_with_temp_writable_roots(vec![
+            root.clone(),
+            tmpdir.clone(),
+            #[cfg(unix)]
+            AbsolutePathBuf::from_absolute_path(&alias)?,
+        ]);
 
-        let instructions = DeveloperInstructions::from_policy(
-            &policy,
-            AskForApproval::Never,
-            &Policy::empty(),
-            &PathBuf::from("/tmp"),
-        );
-
-        let text = instructions.into_text();
-        assert!(
-            text.contains("dedicated session temp directories"),
-            "expected read-only temp directory guidance"
-        );
-        assert!(
-            text.contains(root.to_string_lossy().as_ref()),
-            "expected exact root path"
-        );
-        assert!(text.contains("Do not write to other paths under /tmp or $TMPDIR."));
-        assert!(!text.contains("The writable root is"));
+        for implicit in [None, Some(&tmpdir)] {
+            let text = DeveloperInstructions::from_policy_with_read_only_tmpdir(
+                &policy,
+                AskForApproval::Never,
+                &Policy::empty(),
+                Path::new("/tmp"),
+                implicit,
+            )
+            .into_text();
+            assert!(text.contains("dedicated session temp directories"));
+            assert!(text.contains(root.to_string_lossy().as_ref()));
+            assert!(!text.contains("$TMPDIR"));
+            assert_eq!(
+                text.contains(&format!("`{}`", tmpdir.display())),
+                implicit.is_none()
+            );
+            #[cfg(unix)]
+            assert_eq!(
+                text.contains(&format!("`{}`", alias.display())),
+                implicit.is_none()
+            );
+            assert!(!text.contains("The writable root is"));
+        }
         Ok(())
     }
 
@@ -1408,7 +1454,8 @@ mod tests {
             NetworkAccess::Enabled,
             AskForApproval::OnRequest,
             &exec_policy,
-            None,
+            Vec::new(),
+            false,
         );
 
         let text = instructions.into_text();

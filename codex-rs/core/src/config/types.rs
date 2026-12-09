@@ -690,10 +690,12 @@ pub struct SandboxWorkspaceWrite {
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SandboxReadOnlyConfig {
+    /// Create a writable session subdirectory under /tmp.
     #[serde(default)]
     pub writeable_slash_tmp_subdir: bool,
+    /// Allow writes directly to the directory named by TMPDIR.
     #[serde(default)]
-    pub writeable_tmpdir_env_var_subdir: bool,
+    pub writeable_tmpdir_env_var: bool,
 }
 
 impl From<SandboxWorkspaceWrite> for codex_app_server_protocol::SandboxSettings {

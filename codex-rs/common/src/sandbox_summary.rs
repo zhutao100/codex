@@ -2,7 +2,9 @@ use codex_core::protocol::NetworkAccess;
 use codex_core::protocol::SandboxPolicy;
 
 pub fn summarize_sandbox_policy(sandbox_policy: &SandboxPolicy) -> String {
-    match sandbox_policy {
+    let mut effective_policy = sandbox_policy.clone();
+    effective_policy.add_workspace_write_tmpdir();
+    match &effective_policy {
         SandboxPolicy::DangerFullAccess => "danger-full-access".to_string(),
         SandboxPolicy::ReadOnly { .. } => "read-only".to_string(),
         SandboxPolicy::ExternalSandbox { network_access } => {
@@ -22,7 +24,13 @@ pub fn summarize_sandbox_policy(sandbox_policy: &SandboxPolicy) -> String {
 
             let mut writable_entries = Vec::<String>::new();
             writable_entries.push("workdir".to_string());
-            if !*exclude_slash_tmp {
+            let tmpdir = effective_policy.workspace_write_tmpdir();
+            let tmpdir_is_slash_tmp = tmpdir.as_ref().is_some_and(|tmpdir| {
+                std::path::Path::new("/tmp")
+                    .canonicalize()
+                    .is_ok_and(|path| path == tmpdir.as_path())
+            });
+            if !*exclude_slash_tmp && !tmpdir_is_slash_tmp {
                 writable_entries.push("/tmp".to_string());
             }
             if !*exclude_tmpdir_env_var {
@@ -31,6 +39,7 @@ pub fn summarize_sandbox_policy(sandbox_policy: &SandboxPolicy) -> String {
             writable_entries.extend(
                 writable_roots
                     .iter()
+                    .filter(|root| Some(*root) != tmpdir.as_ref())
                     .map(|p| p.to_string_lossy().to_string()),
             );
 

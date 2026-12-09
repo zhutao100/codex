@@ -429,8 +429,8 @@ pub enum SandboxPolicy {
     /// temporary writable roots.
     #[serde(rename = "read-only")]
     ReadOnly {
-        /// Dedicated temporary directories that remain writable in an otherwise
-        /// read-only sandbox. Parent temporary directories are not writable.
+        /// Temporary directories that remain writable in an otherwise read-only
+        /// sandbox, such as a session scratch directory or the configured TMPDIR.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         temp_writable_roots: Vec<AbsolutePathBuf>,
     },
@@ -560,6 +560,30 @@ impl SandboxPolicy {
         }
     }
 
+    /// Returns the implicit workspace-write TMPDIR root, unless excluded.
+    pub fn workspace_write_tmpdir(&self) -> Option<AbsolutePathBuf> {
+        if let SandboxPolicy::WorkspaceWrite {
+            exclude_tmpdir_env_var: false,
+            ..
+        } = self
+            && let Some(tmpdir) = std::env::var_os("TMPDIR")
+            && Path::new(&tmpdir).is_absolute()
+        {
+            let path = PathBuf::from(tmpdir);
+            return AbsolutePathBuf::from_absolute_path(path.canonicalize().unwrap_or(path)).ok();
+        }
+        None
+    }
+
+    /// Includes the implicit TMPDIR in the stored workspace-write roots.
+    pub fn add_workspace_write_tmpdir(&mut self) {
+        if let Some(tmpdir) = self.workspace_write_tmpdir()
+            && let SandboxPolicy::WorkspaceWrite { writable_roots, .. } = self
+        {
+            include_workspace_tmpdir(writable_roots, tmpdir);
+        }
+    }
+
     /// Returns the list of writable roots (tailored to the current working
     /// directory) together with subpaths that should remain read‑only under
     /// each writable root.
@@ -579,15 +603,13 @@ impl SandboxPolicy {
                 .collect(),
             SandboxPolicy::WorkspaceWrite {
                 writable_roots,
-                exclude_tmpdir_env_var,
                 exclude_slash_tmp,
-                network_access: _,
+                ..
             } => {
                 // Start from explicitly configured writable roots.
                 let mut roots: Vec<AbsolutePathBuf> = writable_roots.clone();
 
-                // Always include defaults: cwd, /tmp (if present on Unix), and
-                // on macOS, the per-user TMPDIR unless explicitly excluded.
+                // Include the default cwd and temp roots.
                 // TODO(mbolin): cwd param should be AbsolutePathBuf.
                 let cwd_absolute = AbsolutePathBuf::from_absolute_path(cwd);
                 match cwd_absolute {
@@ -603,41 +625,23 @@ impl SandboxPolicy {
                 }
 
                 // Include /tmp on Unix unless explicitly excluded.
-                if cfg!(unix) && !exclude_slash_tmp {
-                    #[allow(clippy::expect_used)]
-                    let slash_tmp =
-                        AbsolutePathBuf::from_absolute_path("/tmp").expect("/tmp is absolute");
-                    if slash_tmp.as_path().is_dir() {
-                        roots.push(slash_tmp);
-                    }
+                #[allow(clippy::expect_used)]
+                let slash_tmp = (cfg!(unix) && !exclude_slash_tmp)
+                    .then(|| AbsolutePathBuf::from_absolute_path("/tmp").expect("/tmp is absolute"))
+                    .filter(|root| root.as_path().is_dir());
+                if let Some(root) = &slash_tmp
+                    && !roots.contains(root)
+                {
+                    roots.push(root.clone());
                 }
 
-                // Include $TMPDIR unless explicitly excluded. On macOS, TMPDIR
-                // is per-user, so writes to TMPDIR should not be readable by
-                // other users on the system.
-                //
-                // By comparison, TMPDIR is not guaranteed to be defined on
-                // Linux or Windows, but supporting it here gives users a way to
-                // provide the model with their own temporary directory without
-                // having to hardcode it in the config.
-                if !exclude_tmpdir_env_var
-                    && let Some(tmpdir) = std::env::var_os("TMPDIR")
-                    && !tmpdir.is_empty()
-                {
-                    match AbsolutePathBuf::from_absolute_path(PathBuf::from(&tmpdir)) {
-                        Ok(tmpdir_path) => {
-                            roots.push(tmpdir_path);
-                        }
-                        Err(e) => {
-                            error!(
-                                "Ignoring invalid TMPDIR value {tmpdir:?} for sandbox writable root: {e}",
-                            );
-                        }
-                    }
+                let tmpdir = self.workspace_write_tmpdir();
+                if let Some(tmpdir) = &tmpdir {
+                    include_workspace_tmpdir(&mut roots, tmpdir.clone());
                 }
 
                 // For each root, compute subpaths that should remain read-only.
-                roots
+                let mut writable_roots: Vec<_> = roots
                     .into_iter()
                     .map(|writable_root| {
                         let mut subpaths: Vec<AbsolutePathBuf> = Vec::new();
@@ -679,10 +683,100 @@ impl SandboxPolicy {
                             read_only_subpaths: subpaths,
                         }
                     })
-                    .collect()
+                    .collect();
+                protect_subpaths_under_implicit_temp_roots(
+                    &mut writable_roots,
+                    slash_tmp.as_ref(),
+                    tmpdir.as_ref(),
+                );
+                writable_roots
             }
         }
     }
+}
+
+// Ambient temp access must not override protections discovered on a workspace root.
+fn protect_subpaths_under_implicit_temp_roots(
+    roots: &mut [WritableRoot],
+    slash_tmp: Option<&AbsolutePathBuf>,
+    tmpdir: Option<&AbsolutePathBuf>,
+) {
+    if slash_tmp.is_none() && tmpdir.is_none() {
+        return;
+    }
+    let canonical = |path: &AbsolutePathBuf| {
+        path.as_path()
+            .canonicalize()
+            .ok()
+            .and_then(|path| AbsolutePathBuf::from_absolute_path(path).ok())
+            .unwrap_or_else(|| path.clone())
+    };
+    let protected: Vec<_> = roots
+        .iter()
+        .flat_map(|root| &root.read_only_subpaths)
+        .map(canonical)
+        .collect();
+    if protected.is_empty() {
+        return;
+    }
+    for root in roots
+        .iter_mut()
+        .filter(|root| Some(&root.root) == slash_tmp || Some(&root.root) == tmpdir)
+    {
+        let canonical_root = canonical(&root.root);
+        for path in &protected {
+            let relative = if let Ok(relative) = path.as_path().strip_prefix(&canonical_root) {
+                relative
+            } else if canonical_root.as_path().starts_with(path) {
+                Path::new("")
+            } else {
+                continue;
+            };
+            if let Ok(blocked) = root.root.join(relative)
+                && !root.read_only_subpaths.contains(&blocked)
+            {
+                root.read_only_subpaths.push(blocked);
+            }
+        }
+    }
+}
+
+pub(crate) fn matches_canonical_root(path: &AbsolutePathBuf, root: &AbsolutePathBuf) -> bool {
+    path == root
+        || path
+            .as_path()
+            .canonicalize()
+            .is_ok_and(|path| path == root.as_path())
+}
+
+// Replace aliases of TMPDIR in the effective policy, keeping the first root's position.
+fn include_workspace_tmpdir(roots: &mut Vec<AbsolutePathBuf>, tmpdir: AbsolutePathBuf) {
+    let mut seen = false;
+    roots.retain_mut(|root| {
+        if !matches_canonical_root(root, &tmpdir) {
+            return true;
+        }
+        if std::mem::replace(&mut seen, true) {
+            return false;
+        }
+        root.clone_from(&tmpdir);
+        true
+    });
+    if !seen {
+        roots.push(tmpdir);
+    }
+}
+
+/// Resolves an existing absolute TMPDIR without treating a filesystem root as a temp directory.
+pub fn canonical_tmpdir(path: &Path) -> Option<AbsolutePathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    if canonical.parent().is_none() || !canonical.is_dir() {
+        return None;
+    }
+    AbsolutePathBuf::from_absolute_path(canonical).ok()
 }
 
 fn is_git_pointer_file(path: &AbsolutePathBuf) -> bool {
@@ -2968,6 +3062,25 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
     use tempfile::NamedTempFile;
+
+    #[cfg(unix)]
+    #[test]
+    fn effective_tmpdir_replaces_aliases_without_reordering_other_roots() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let parent = directory.path().canonicalize()?;
+        let tmpdir = AbsolutePathBuf::from_absolute_path(parent.join("tmpdir"))?;
+        let first = AbsolutePathBuf::from_absolute_path(parent.join("first"))?;
+        let last = AbsolutePathBuf::from_absolute_path(parent.join("last"))?;
+        let alias = AbsolutePathBuf::from_absolute_path(parent.join("alias"))?;
+        std::fs::create_dir(tmpdir.as_path())?;
+        std::os::unix::fs::symlink(tmpdir.as_path(), alias.as_path())?;
+        let mut roots = vec![first.clone(), alias, last.clone(), tmpdir.clone()];
+
+        include_workspace_tmpdir(&mut roots, tmpdir.clone());
+
+        assert_eq!(roots, vec![first, tmpdir, last]);
+        Ok(())
+    }
 
     #[test]
     fn external_sandbox_reports_full_access_flags() {

@@ -194,7 +194,7 @@ async fn start_review_conversation(
         ctx.model_info.slug.as_str(),
         ReviewDelegateConfigParams {
             base_instructions: config.review_prompt(),
-            sandbox_policy: ctx.sandbox_policy.clone(),
+            sandbox_policy: config.sandbox_policy.get().clone(),
             disable_collab: true,
             instruction_profile,
         },

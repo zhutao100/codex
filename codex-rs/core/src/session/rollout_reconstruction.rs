@@ -79,6 +79,15 @@ impl ReplayEpoch {
         self.post_base_checkpoints.push(metadata.clone());
     }
 
+    fn update_reference(&mut self, reference: &TurnContextItem) {
+        // A mid-turn context update is removed with the turn that owns its messages.
+        let owner = self
+            .post_base_checkpoints
+            .last_mut()
+            .unwrap_or(&mut self.base_metadata);
+        owner.reference_context_item = Some(reference.clone());
+    }
+
     fn apply_rollback(
         &mut self,
         metadata: &mut ReplayMetadata,
@@ -271,7 +280,7 @@ impl Session {
                         history.record_session_item(item, policy, server_reasoning_included);
                     }
                     current_metadata.reference_context_item = Some(reference.clone());
-                    current_epoch.base_metadata.reference_context_item = Some(reference.clone());
+                    current_epoch.update_reference(reference);
                     pending_context = None;
                     awaiting_adjacent_post_compaction_context = false;
                 }

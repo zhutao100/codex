@@ -614,12 +614,6 @@ fn build_agent_spawn_config(
         .map_err(|err| {
             FunctionCallError::RespondToModel(format!("approval_policy is invalid: {err}"))
         })?;
-    config
-        .sandbox_policy
-        .set(turn.sandbox_policy.clone())
-        .map_err(|err| {
-            FunctionCallError::RespondToModel(format!("sandbox_policy is invalid: {err}"))
-        })?;
 
     // If the new agent will be at max depth:
     if exceeds_thread_spawn_depth_limit(child_depth + 1) {
@@ -1188,7 +1182,11 @@ mod tests {
         turn.cwd = temp_dir.path().to_path_buf();
         turn.codex_linux_sandbox_exe = Some(PathBuf::from("/bin/echo"));
         turn.approval_policy = AskForApproval::Never;
-        turn.sandbox_policy = SandboxPolicy::DangerFullAccess;
+        turn.sandbox_policy = SandboxPolicy::read_only_with_temp_writable_roots(vec![
+            turn.cwd.as_path().try_into().expect("temporary root"),
+        ]);
+        Arc::make_mut(&mut turn.config).sandbox_policy =
+            crate::config::Constrained::allow_any(SandboxPolicy::new_read_only_policy());
         turn.windows_sandbox_level =
             codex_protocol::config_types::WindowsSandboxLevel::RestrictedToken;
         Arc::make_mut(&mut turn.config).set_windows_sandbox_level(turn.windows_sandbox_level);
@@ -1210,10 +1208,6 @@ mod tests {
             .approval_policy
             .set(turn.approval_policy)
             .expect("approval policy set");
-        expected
-            .sandbox_policy
-            .set(turn.sandbox_policy)
-            .expect("sandbox policy set");
         assert_eq!(config, expected);
     }
 

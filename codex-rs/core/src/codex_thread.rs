@@ -100,6 +100,11 @@ impl CodexThread {
         self.codex.thread_config_snapshot().await
     }
 
+    /// Returns the editable sandbox policy, without this run's implicit temp grants.
+    pub async fn declared_sandbox_policy(&self) -> SandboxPolicy {
+        self.codex.declared_sandbox_policy().await
+    }
+
     pub async fn collaboration_mode(&self) -> codex_protocol::config_types::CollaborationMode {
         self.codex.session.collaboration_mode().await
     }

@@ -121,6 +121,27 @@ async fn if_git_repo_is_writable_root_then_dot_git_folder_is_read_only() {
         .await;
 }
 
+#[tokio::test]
+async fn implicit_temp_access_keeps_checkout_metadata_read_only() -> anyhow::Result<()> {
+    let policy = SandboxPolicy::new_workspace_write_policy();
+    let tmpdir = policy.workspace_write_tmpdir();
+    let parent = TempDir::new_in(tmpdir.as_ref().map_or(Path::new("/tmp"), |p| p.as_path()))?;
+    let repo = create_test_scenario(&parent);
+    let codex = repo.repo_root.join(".codex/test.txt");
+    std::fs::create_dir_all(repo.repo_root.join(".codex"))?;
+
+    for (path, writable) in [
+        (&repo.file_outside_repo, true),
+        (&repo.file_in_repo_root, true),
+        (&repo.file_in_dot_git_dir, false),
+        (&codex, false),
+    ] {
+        assert_eq!(touch_at_cwd(path, &policy, &repo.repo_root).await, writable);
+        assert_eq!(path.exists(), writable, "{}", path.display());
+    }
+    Ok(())
+}
+
 /// Under DangerFullAccess, all writes should be permitted anywhere on disk,
 /// including inside the .git folder.
 #[tokio::test]
@@ -179,6 +200,16 @@ async fn read_only_temp_root_allows_only_dedicated_child_writes() {
     let sibling = temp_parent.path().join("sibling.txt");
     assert!(!touch(&sibling, &policy).await);
     assert!(!sibling.exists());
+
+    let tmpdir = TempDir::new().expect("create isolated TMPDIR");
+    let policy = SandboxPolicy::read_only_with_temp_writable_roots(vec![
+        AbsolutePathBuf::from_absolute_path(canonical_child).expect("absolute writable child"),
+        codex_protocol::protocol::canonical_tmpdir(tmpdir.path()).expect("absolute TMPDIR"),
+    ]);
+    let inside_tmpdir = tmpdir.path().join("inside.txt");
+    assert!(touch(&inside_tmpdir, &policy).await);
+    assert!(inside_tmpdir.exists());
+    assert!(!touch(&sibling, &policy).await);
 }
 
 #[tokio::test]
@@ -308,17 +339,21 @@ fn create_test_scenario(tmp: &TempDir) -> TestScenario {
 #[expect(clippy::expect_used)]
 /// Note that `path` must be absolute.
 async fn touch(path: &Path, policy: &SandboxPolicy) -> bool {
-    assert!(path.is_absolute(), "Path must be absolute: {path:?}");
     let command_cwd = std::env::current_dir().expect("getcwd");
-    let sandbox_cwd = command_cwd.clone();
+    touch_at_cwd(path, policy, &command_cwd).await
+}
+
+#[expect(clippy::expect_used)]
+async fn touch_at_cwd(path: &Path, policy: &SandboxPolicy, cwd: &Path) -> bool {
+    assert!(path.is_absolute(), "Path must be absolute: {path:?}");
     let mut child = spawn_command_under_seatbelt(
         vec![
             "/usr/bin/touch".to_string(),
             path.to_string_lossy().to_string(),
         ],
-        command_cwd,
+        cwd.to_path_buf(),
         policy,
-        sandbox_cwd.as_path(),
+        cwd,
         StdioPolicy::RedirectForShellTool,
         HashMap::new(),
     )

@@ -1049,7 +1049,7 @@ pub struct ConfigToml {
     /// Sandbox configuration to apply if `sandbox` is `WorkspaceWrite`.
     pub sandbox_workspace_write: Option<SandboxWorkspaceWrite>,
 
-    /// ReadOnly sandbox configuration for dedicated temporary writable subdirectories.
+    /// Read-only sandbox configuration for writable temporary paths.
     #[serde(default)]
     pub sandbox_read_only: SandboxReadOnlyConfig,
 
@@ -1677,7 +1677,7 @@ impl Config {
         );
         if let SandboxPolicy::WorkspaceWrite { writable_roots, .. } = &mut sandbox_policy {
             for path in additional_writable_roots {
-                if !writable_roots.iter().any(|existing| existing == &path) {
+                if !writable_roots.contains(&path) {
                     writable_roots.push(path);
                 }
             }
@@ -2509,7 +2509,7 @@ sandbox_mode = "read-only"
 
 [sandbox_read_only]
 writeable_slash_tmp_subdir = true
-writeable_tmpdir_env_var_subdir = true
+writeable_tmpdir_env_var = true
 "#;
         let sandbox_read_only_with_temp_config =
             toml::from_str::<ConfigToml>(sandbox_read_only_with_temp_config)
@@ -2518,7 +2518,7 @@ writeable_tmpdir_env_var_subdir = true
             sandbox_read_only_with_temp_config.sandbox_read_only,
             SandboxReadOnlyConfig {
                 writeable_slash_tmp_subdir: true,
-                writeable_tmpdir_env_var_subdir: true,
+                writeable_tmpdir_env_var: true,
             }
         );
         let resolution = sandbox_read_only_with_temp_config.derive_sandbox_policy(
@@ -2803,15 +2803,7 @@ trust_level = "trusted"
         } else {
             match config.sandbox_policy.get() {
                 SandboxPolicy::WorkspaceWrite { writable_roots, .. } => {
-                    assert_eq!(
-                        writable_roots
-                            .iter()
-                            .filter(|root| **root == expected_backend)
-                            .count(),
-                        1,
-                        "expected single writable root entry for {}",
-                        expected_backend.display()
-                    );
+                    assert_eq!(writable_roots, &[expected_backend]);
                 }
                 other => panic!("expected workspace-write policy, got {other:?}"),
             }

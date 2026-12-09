@@ -856,6 +856,10 @@ impl Session {
         if model.is_some() {
             checkpoint.model.clone_from(&model);
         }
+        let declared_sandbox = updates
+            .sandbox_policy
+            .as_ref()
+            .map(|_| state.session_configuration.sandbox_policy.get().clone());
         let review = &mut state.completion_review;
         if !review.replacement_answer_required
             && review.main_task_id.is_none()
@@ -864,7 +868,7 @@ impl Session {
             return;
         }
         if let Some(saved) = &mut review.recovery_settings {
-            saved.apply_override(updates);
+            saved.apply_override(updates, declared_sandbox);
         }
         if model.is_some() {
             review.recovery_model.clone_from(&model);

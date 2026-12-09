@@ -1,3 +1,4 @@
+use super::read_only_temp::ReadOnlyTempRoots;
 use super::*;
 
 /// Context for an initialized model agent
@@ -53,8 +54,12 @@ pub(crate) struct SessionConfiguration {
 
     /// When to escalate for approval for execution
     pub(super) approval_policy: Constrained<AskForApproval>,
-    /// How to sandbox commands executed in the system
+    /// User-declared policy, without grants materialized for this run.
     pub(super) sandbox_policy: Constrained<SandboxPolicy>,
+    /// Effective policy when this run has added temporary roots.
+    pub(super) sandbox_policy_with_temp: Option<SandboxPolicy>,
+    /// Configured grants, initialized on first entry into read-only mode.
+    pub(super) read_only_temp_roots: Option<ReadOnlyTempRoots>,
     pub(super) windows_sandbox_level: WindowsSandboxLevel,
 
     /// Working directory that should be treated as the *root* of the
@@ -95,7 +100,7 @@ impl SessionConfiguration {
             model: self.collaboration_mode.model().to_string(),
             model_provider_id: self.provider_id.clone(),
             approval_policy: self.approval_policy.value(),
-            sandbox_policy: self.sandbox_policy.get().clone(),
+            sandbox_policy: self.effective_sandbox_policy().clone(),
             cwd: self.cwd.clone(),
             reasoning_effort: self.collaboration_mode.reasoning_effort(),
             service_tier: self.service_tier.clone(),
@@ -129,8 +134,13 @@ impl SessionConfiguration {
         if let Some(approval_policy) = updates.approval_policy {
             next_configuration.approval_policy.set(approval_policy)?;
         }
-        if let Some(sandbox_policy) = updates.sandbox_policy.clone() {
-            next_configuration.sandbox_policy.set(sandbox_policy)?;
+        if let Some(sandbox_policy) = &updates.sandbox_policy
+            && sandbox_policy != self.sandbox_policy.get()
+        {
+            next_configuration
+                .sandbox_policy
+                .set(sandbox_policy.clone())?;
+            next_configuration.refresh_sandbox_temp_roots()?;
         }
         if let Some(windows_sandbox_level) = updates.windows_sandbox_level {
             next_configuration.windows_sandbox_level = windows_sandbox_level;
@@ -139,6 +149,45 @@ impl SessionConfiguration {
             next_configuration.cwd = cwd;
         }
         Ok(next_configuration)
+    }
+
+    pub(super) fn effective_sandbox_policy(&self) -> &SandboxPolicy {
+        self.sandbox_policy_with_temp
+            .as_ref()
+            .unwrap_or_else(|| self.sandbox_policy.get())
+    }
+
+    fn refresh_sandbox_temp_roots(&mut self) -> ConstraintResult<()> {
+        let mut policy = self.sandbox_policy.get().clone();
+        policy.add_workspace_write_tmpdir();
+        if let Some(roots) = &self.read_only_temp_roots {
+            roots.extend_policy(&mut policy);
+        }
+        self.sandbox_policy_with_temp = if &policy == self.sandbox_policy.get() {
+            None
+        } else {
+            let mut effective = self.sandbox_policy.clone();
+            effective.set(policy)?;
+            Some(effective.get().clone())
+        };
+        Ok(())
+    }
+
+    pub(super) fn initialize_read_only_temp_roots(&mut self) -> Vec<String> {
+        if self.read_only_temp_roots.is_some()
+            || !matches!(self.sandbox_policy.get(), SandboxPolicy::ReadOnly { .. })
+        {
+            return Vec::new();
+        }
+        let mut effective = self.sandbox_policy.clone();
+        let (roots, warnings) = super::read_only_temp::materialize_read_only_temp_writable_roots(
+            &mut effective,
+            &self.original_config_do_not_use.sandbox_read_only,
+        );
+        self.sandbox_policy_with_temp =
+            (effective.get() != self.sandbox_policy.get()).then(|| effective.get().clone());
+        self.read_only_temp_roots = Some(roots);
+        warnings
     }
 }
 
@@ -162,6 +211,7 @@ pub(crate) struct RegularTaskSettings {
     pub(super) mode: CollaborationMode,
     cwd: PathBuf,
     approval: AskForApproval,
+    // Continue re-applies the declaration so the active run supplies its own temp roots.
     sandbox: SandboxPolicy,
     windows: WindowsSandboxLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,7 +269,7 @@ impl RegularTaskSettings {
             mode: ctx.collaboration_mode.clone(),
             cwd: ctx.cwd.clone(),
             approval: ctx.approval_policy,
-            sandbox: ctx.sandbox_policy.clone(),
+            sandbox: ctx.config.sandbox_policy.get().clone(),
             windows: ctx.windows_sandbox_level,
             summary: ctx.reasoning_summary,
             personality: ctx.personality,
@@ -244,15 +294,19 @@ impl RegularTaskSettings {
         }
     }
 
-    pub(super) fn apply_override(&mut self, update: &SessionSettingsUpdate) {
+    pub(super) fn apply_override(
+        &mut self,
+        update: &SessionSettingsUpdate,
+        declared_sandbox: Option<SandboxPolicy>,
+    ) {
         if let Some(mode) = &update.collaboration_mode {
             self.mode.clone_from(mode);
         }
         if let Some(cwd) = &update.cwd {
             self.cwd.clone_from(cwd);
         }
-        if let Some(sandbox) = &update.sandbox_policy {
-            self.sandbox.clone_from(sandbox);
+        if let Some(sandbox) = declared_sandbox {
+            self.sandbox = sandbox;
         }
         self.approval = update.approval_policy.unwrap_or(self.approval);
         self.windows = update.windows_sandbox_level.unwrap_or(self.windows);
@@ -327,11 +381,11 @@ impl Session {
                 RolloutRecorderParams::resume(resumed_history.rollout_path.clone()),
             ),
         };
-        let read_only_temp_warnings =
-            super::read_only_temp::materialize_read_only_temp_writable_roots(
-                &mut session_configuration.sandbox_policy,
-                &config.sandbox_read_only,
-            );
+        let mut temp_warnings = Vec::new();
+        if let Err(err) = session_configuration.refresh_sandbox_temp_roots() {
+            temp_warnings.push(format!("Could not store the workspace TMPDIR root: {err}"));
+        }
+        temp_warnings.extend(session_configuration.initialize_read_only_temp_roots());
         let state_builder = match &initial_history {
             InitialHistory::Resumed(resumed) => metadata::builder_from_items(
                 resumed.history.as_slice(),
@@ -391,7 +445,7 @@ impl Session {
             .map(|rec| rec.rollout_path.clone());
 
         let mut post_session_configured_events = Vec::<Event>::new();
-        for message in read_only_temp_warnings {
+        for message in temp_warnings {
             post_session_configured_events.push(Event {
                 id: INITIAL_SUBMIT_ID.to_owned(),
                 msg: EventMsg::Warning(WarningEvent { message }),
@@ -456,7 +510,7 @@ impl Session {
             config.model_context_window,
             config.model_auto_compact_token_limit,
             config.approval_policy.value(),
-            session_configuration.sandbox_policy.get().clone(),
+            session_configuration.effective_sandbox_policy().clone(),
             mcp_servers.keys().map(String::as_str).collect(),
             config.active_profile.clone(),
         );
@@ -595,7 +649,7 @@ impl Session {
                 model: session_configuration.collaboration_mode.model().to_string(),
                 model_provider_id: session_configuration.provider_id.clone(),
                 approval_policy: session_configuration.approval_policy.value(),
-                sandbox_policy: session_configuration.sandbox_policy.get().clone(),
+                sandbox_policy: session_configuration.effective_sandbox_policy().clone(),
                 cwd: session_configuration.cwd.clone(),
                 reasoning_effort: session_configuration.collaboration_mode.reasoning_effort(),
                 service_tier: session_configuration.service_tier.clone(),
@@ -616,7 +670,7 @@ impl Session {
         // Construct sandbox_state before initialize() so it can be sent to each
         // MCP server immediately after it becomes ready (avoiding blocking).
         let sandbox_state = SandboxState {
-            sandbox_policy: session_configuration.sandbox_policy.get().clone(),
+            sandbox_policy: session_configuration.effective_sandbox_policy().clone(),
             codex_linux_sandbox_exe: config.codex_linux_sandbox_exe.clone(),
             sandbox_cwd: session_configuration.cwd.clone(),
         };

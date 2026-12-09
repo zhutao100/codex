@@ -1345,10 +1345,12 @@
       "properties": {
         "writeable_slash_tmp_subdir": {
           "default": false,
+          "description": "Create a writable session subdirectory under /tmp.",
           "type": "boolean"
         },
-        "writeable_tmpdir_env_var_subdir": {
+        "writeable_tmpdir_env_var": {
           "default": false,
+          "description": "Allow writes directly to the directory named by TMPDIR.",
           "type": "boolean"
         }
       },
@@ -2132,9 +2134,9 @@
       ],
       "default": {
         "writeable_slash_tmp_subdir": false,
-        "writeable_tmpdir_env_var_subdir": false
+        "writeable_tmpdir_env_var": false
       },
-      "description": "ReadOnly sandbox configuration for dedicated temporary writable subdirectories."
+      "description": "Read-only sandbox configuration for writable temporary paths."
     },
     "sandbox_workspace_write": {
       "allOf": [

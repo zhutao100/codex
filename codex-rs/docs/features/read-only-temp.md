@@ -1,35 +1,31 @@
-# Dedicated writable temp directories in read-only sessions
+# Writable Temp Directories
 
-Use this when changing read-only policy construction, sandbox roots or permissions messages. The opt-in exception grants writes inside generated temporary children while preserving the `read-only` mode and its restricted network policy.
+Use this when changing sandbox roots or the paths shown in model permissions instructions.
+
+## Read-Only
 
 ```toml
 sandbox_mode = "read-only"
 
 [sandbox_read_only]
 writeable_slash_tmp_subdir = true
-writeable_tmpdir_env_var_subdir = true
+writeable_tmpdir_env_var = true
 ```
 
-Both fields default to `false`; the spelling `writeable` is the implemented config key. They have no effect when the effective policy is not read-only.
+Both fields default to `false`. The grants initialize on first entry into read-only mode, whether at startup or after a permissions change. The same grants are reused on later read-only turns in the session. They leave network access unchanged and do not add the workspace as a separate writable root.
 
-## Runtime contract
+- `writeable_slash_tmp_subdir` creates an owner-only `/tmp/codex-readonly-<six characters>` directory. The model sees its canonical path. The directory remains after the session ends; a restarted or resumed session creates a new one.
+- `writeable_tmpdir_env_var` grants writes to the existing directory named by the launch environment's `$TMPDIR`, not a child. The model's permissions message omits this implicit grant entirely, including aliases of the directory. With the setting off, a separately declared root at that location is shown normally. Patch eligibility and shell enforcement use the resolved directory. An unset, relative, nonexistent or filesystem-root value does not grant writes.
+- If a checkout is inside `$TMPDIR`, the whole-directory read-only grant covers that checkout too, including `.git` and `.codex`. Unlike workspace-write, this grant does not exclude checkout metadata.
+- The two settings are independent. `/tmp` itself is not writable unless `$TMPDIR` names it and `writeable_tmpdir_env_var` is enabled.
+- Restarted work and child sessions inherit declared roots and resolve implicit grants afresh. Historical rollout references can record an effective physical `$TMPDIR`; that does not put the path in model input or grant it again on restart. A restarted `/continue` appends a permissions message only when its text changes, without rewriting historical messages or changing outgoing compaction helper input. Backtracking removes a permissions update together with the turn that received it.
 
-- During session initialization, create a `codex-readonly-<UUID>` child under each enabled parent, `/tmp` and/or `$TMPDIR`. Unix directories use mode `0700`. The runtime policy retains the canonical child paths across that runtime's turns; a restarted/resumed session initializes temp roots again.
-- `$TMPDIR` must be present, nonempty and absolute. Creation/canonicalization failures produce warnings and omit that root. A rejected constrained policy is also reported. Never substitute the parent temp directory as a writable root.
-- Reuse the same UUID for both requested parents and deduplicate equal canonical children. Distinct nested parents can still produce distinct children; nesting alone is not a deduplication rule.
-- `SandboxPolicy::ReadOnly { temp_writable_roots }` returns only those roots. It does not add CWD, arbitrary `--add-dir` roots, `/tmp`, or `$TMPDIR` defaults from workspace-write mode.
-- Permission instructions enumerate the exact effective canonical children. Their presence does not make sibling paths, workspace files or parent temp directories writable.
+## Workspace-Write
 
-The implementation uses created directories rather than an owning `TempDir` guard. Do not promise automatic deletion or persistent scratch-file recovery across restarts.
+The effective `writable_roots` automatically includes the launch environment's absolute `$TMPDIR` at startup and on workspace-write policy changes unless `exclude_tmpdir_env_var` is true. Aliases of this directory use one effective root without modifying the declared paths. Permissions messages render the implicit grant as `$TMPDIR`; with the implicit grant disabled, an explicitly declared root is displayed as a path. Implicit temp grants preserve already-discovered workspace protections, including when a checkout is inside `$TMPDIR` or `/tmp`. Explicit grants and the separate `/tmp` setting still apply.
 
-## Enforcement and maintenance
+## Source and Verification
 
-The shared writable-root representation feeds macOS Seatbelt and Linux bubblewrap. Apply-patch eligibility also uses those roots. Verify both the allowed child write and the denied sibling write on the target platform. Windows-specific temp-root support was not added by this feature.
-
-Preserve the empty-root default, workspace-write root calculation and existing escalation semantics. Any change to materialization must keep runtime policy, enforcement and rendered permissions in agreement; the warning path must never describe an uninstalled root as writable.
-
-## Source and verification
-
-- [Materialization and unit tests](../../core/src/session/read_only_temp.rs), [session initialization](../../core/src/session/session.rs) and [config fields](../../core/src/config/types.rs).
-- [Sandbox root computation](../../protocol/src/protocol.rs), [permission rendering](../../protocol/src/models.rs), [Seatbelt](../../core/src/seatbelt.rs), [bubblewrap mounts](../../linux-sandbox/src/bwrap.rs) and [apply-patch eligibility](../../core/src/safety.rs).
-- Existing unit tests cover two roots, canonical duplicate parents, invalid/missing `TMPDIR` and exact permission text. [Seatbelt integration tests](../../core/tests/suite/seatbelt.rs) contain `read_only_temp_root_allows_only_dedicated_child_writes`. Platform enforcement checks require the appropriate sandbox-capable test environment; a skipped test is not enforcement evidence.
+- [Read-only materialization](../../core/src/session/read_only_temp.rs), [writable-root computation](../../protocol/src/protocol.rs), and [permissions rendering](../../protocol/src/models.rs).
+- [Seatbelt integration tests](../../core/tests/suite/seatbelt.rs) verify real writes inside the scratch child and `$TMPDIR`, and denied sibling writes. Run nested Seatbelt checks in an unsandboxed disposable guest rather than lifting the host test wrapper's exclusions.
+- The shared roots also feed [Linux bubblewrap](../../linux-sandbox/src/bwrap.rs) and [apply-patch eligibility](../../core/src/safety.rs). Windows read-only temp enforcement is not covered by this contract.

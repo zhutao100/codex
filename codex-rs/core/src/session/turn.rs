@@ -781,6 +781,7 @@ async fn run_turn_inner(
     };
 
     let mut check_advisory = true;
+    let mut refresh_permissions = continuation.is_some();
     let mut activate_before_admission = false;
     let mut last_agent_message: Option<String> = None;
     let mut can_drain_pending_input = initial_input.is_none() && !awaiting_compact_followup;
@@ -926,6 +927,15 @@ async fn run_turn_inner(
 
         if matches!(compaction, FollowUpCompaction::Compacted)
             && let Err(error) = sess.seed_initial_context_if_needed(turn_context).await
+        {
+            sess.send_event(turn_context, EventMsg::Error(error.to_error_event(None)))
+                .await;
+            return None;
+        }
+        // Keep any outgoing notes and compaction requests on their recorded prefix.
+        if !capturing_notes
+            && std::mem::take(&mut refresh_permissions)
+            && let Err(error) = sess.refresh_continuation_permissions(turn_context).await
         {
             sess.send_event(turn_context, EventMsg::Error(error.to_error_event(None)))
                 .await;

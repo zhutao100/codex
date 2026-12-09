@@ -1598,10 +1598,13 @@ async fn completion_review_directory_rejection_preserves_the_pending_checkpoint(
             .await;
         let before = session.state.lock().await.completion_review.clone();
         session
-            .update_settings(SessionSettingsUpdate {
-                cwd: Some(context.cwd.join("other-project")),
-                ..Default::default()
-            })
+            .update_settings(
+                INITIAL_SUBMIT_ID,
+                SessionSettingsUpdate {
+                    cwd: Some(context.cwd.join("other-project")),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         if review_derived {
@@ -1615,10 +1618,13 @@ async fn completion_review_directory_rejection_preserves_the_pending_checkpoint(
                 assert_eq!(state.pending_continuation.as_ref(), Some(&checkpoint));
             }
             session
-                .update_settings(SessionSettingsUpdate {
-                    cwd: Some(context.cwd.clone()),
-                    ..Default::default()
-                })
+                .update_settings(
+                    INITIAL_SUBMIT_ID,
+                    SessionSettingsUpdate {
+                        cwd: Some(context.cwd.clone()),
+                        ..Default::default()
+                    },
+                )
                 .await
                 .unwrap();
         }
@@ -1653,10 +1659,13 @@ async fn completion_review_model_override_retargets_only_pending_main_work_durab
             .with_updates(Some(model.into()), None, None);
         if previously_selected {
             session
-                .update_settings(SessionSettingsUpdate {
-                    collaboration_mode: Some(mode.clone()),
-                    ..Default::default()
-                })
+                .update_settings(
+                    INITIAL_SUBMIT_ID,
+                    SessionSettingsUpdate {
+                        collaboration_mode: Some(mode.clone()),
+                        ..Default::default()
+                    },
+                )
                 .await
                 .unwrap();
         }

@@ -14,7 +14,7 @@ pub(super) async fn spawn_review_thread(
         parent_turn_context.model_info.slug.as_str(),
         ReviewDelegateConfigParams {
             base_instructions: config.review_prompt(),
-            sandbox_policy: parent_turn_context.sandbox_policy.clone(),
+            sandbox_policy: parent_turn_context.config.sandbox_policy.get().clone(),
             disable_collab: true,
             instruction_profile: ReviewDelegateInstructionProfile::Review,
         },
@@ -101,7 +101,8 @@ pub(super) async fn spawn_review_thread(
         personality: parent_turn_context.personality,
         final_instruction_override: None,
         approval_policy: *per_turn_config.approval_policy.get(),
-        sandbox_policy: per_turn_config.sandbox_policy.get().clone(),
+        sandbox_policy: parent_turn_context.sandbox_policy.clone(),
+        implicit_read_only_tmpdir: parent_turn_context.implicit_read_only_tmpdir.clone(),
         windows_sandbox_level: parent_turn_context.windows_sandbox_level,
         shell_environment_policy: parent_turn_context.shell_environment_policy.clone(),
         cwd: parent_turn_context.cwd.clone(),

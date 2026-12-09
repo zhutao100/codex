@@ -38,7 +38,7 @@ Choose the feature being changed. Each page states current behavior, non-obvious
 |Collect evidence, retrieve retained output, delegate exploration or wait for a command|[Context harness](context-harness.md)|
 |Install local skills/MCP bundles or change activation|[Local plugins](local_plugins.md)|
 |Use macOS desktop assets or qualify Computer Use|[ChatGPT build 30866: first launch and direct CLI](desktop-assets/chatgpt-30866.md) · [Earlier Codex.app builds](desktop-assets/README.md)|
-|Grant dedicated temp writes in read-only sessions|[Read-only temporary directories](read-only-temp.md)|
+|Grant temp writes without expanding `$TMPDIR` in prompts|[Writable temp directories](read-only-temp.md)|
 |Fetch and display account token activity|[Usage command](usage-command.md)|
 |Render pipe tables in assistant replies|[TUI Markdown tables](tui-markdown-tables.md)|
 

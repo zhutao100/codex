@@ -1569,8 +1569,12 @@ async fn build_settings_update_items_emits_model_switch_before_other_developer_d
         model: previous.model.clone(),
     };
 
-    let update_items =
-        session.build_settings_update_items(&previous, Some(&previous_settings), &turn_context);
+    let update_items = session.build_settings_update_items(
+        &previous,
+        Some(&previous_settings),
+        &turn_context,
+        &[],
+    );
     let developer_texts = developer_texts(&update_items);
 
     assert!(
@@ -1865,6 +1869,8 @@ async fn set_rate_limits_retains_previous_credits() {
         compact_prompt: config.compact_prompt.clone(),
         approval_policy: config.approval_policy.clone(),
         sandbox_policy: config.sandbox_policy.clone(),
+        sandbox_policy_with_temp: None,
+        read_only_temp_roots: None,
         windows_sandbox_level: WindowsSandboxLevel::from_config(&config),
         cwd: config.cwd.clone(),
         codex_home: config.codex_home.clone(),
@@ -1951,6 +1957,8 @@ async fn set_rate_limits_updates_plan_type_when_present() {
         compact_prompt: config.compact_prompt.clone(),
         approval_policy: config.approval_policy.clone(),
         sandbox_policy: config.sandbox_policy.clone(),
+        sandbox_policy_with_temp: None,
+        read_only_temp_roots: None,
         windows_sandbox_level: WindowsSandboxLevel::from_config(&config),
         cwd: config.cwd.clone(),
         codex_home: config.codex_home.clone(),
@@ -2231,6 +2239,8 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         compact_prompt: config.compact_prompt.clone(),
         approval_policy: config.approval_policy.clone(),
         sandbox_policy: config.sandbox_policy.clone(),
+        sandbox_policy_with_temp: None,
+        read_only_temp_roots: None,
         windows_sandbox_level: WindowsSandboxLevel::from_config(&config),
         cwd: config.cwd.clone(),
         codex_home: config.codex_home.clone(),
@@ -2378,6 +2388,8 @@ pub(crate) async fn make_session_and_context_with_rx() -> (
         compact_prompt: config.compact_prompt.clone(),
         approval_policy: config.approval_policy.clone(),
         sandbox_policy: config.sandbox_policy.clone(),
+        sandbox_policy_with_temp: None,
+        read_only_temp_roots: None,
         windows_sandbox_level: WindowsSandboxLevel::from_config(&config),
         cwd: config.cwd.clone(),
         codex_home: config.codex_home.clone(),

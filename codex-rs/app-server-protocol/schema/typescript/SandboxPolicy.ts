@@ -9,8 +9,8 @@ import type { NetworkAccess } from "./NetworkAccess";
  */
 export type SandboxPolicy = { "type": "danger-full-access" } | { "type": "read-only", 
 /**
- * Dedicated temporary directories that remain writable in an otherwise
- * read-only sandbox. Parent temporary directories are not writable.
+ * Temporary directories that remain writable in an otherwise read-only
+ * sandbox, such as a session scratch directory or the configured TMPDIR.
  */
 temp_writable_roots?: Array<AbsolutePathBuf>, } | { "type": "external-sandbox", 
 /**

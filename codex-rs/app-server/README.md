@@ -184,6 +184,8 @@ To branch from a stored session, call `thread/fork` with the `thread.id`. This c
 { "method": "thread/started", "params": { "thread": { … } } }
 ```
 
+The `sandbox` policy returned by `thread/start`, `thread/resume`, and `thread/fork` includes only configured `writableRoots`. Workspace-write adds `$TMPDIR` at runtime unless `excludeTmpdirEnvVar` is set. When editing and returning the policy through `turn/start`, setting that flag removes the implicit grant, not an explicitly configured root.
+
 ### Example: List threads (with pagination & filters)
 
 `thread/list` lets you render a history UI. Results default to `createdAt` (newest first) descending. Pass any combination of:
@@ -462,6 +464,7 @@ Run a standalone command (argv vector) in the server’s sandbox without creatin
 ```
 
 - For clients that are already sandboxed externally, set `sandboxPolicy` to `{"type":"externalSandbox","networkAccess":"enabled"}` (or omit `networkAccess` to keep it restricted). Codex will not enforce its own sandbox in this mode; it tells the model it has full file-system access and passes the `networkAccess` state through `environment_context`.
+- Sessions started from user config can grant temporary writes in read-only mode. See [writable temp directories](../docs/features/read-only-temp.md) for the config keys and the default workspace-write behavior.
 
 Notes:
 

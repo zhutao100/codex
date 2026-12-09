@@ -500,29 +500,42 @@ mod tests {
         let args =
             create_seatbelt_command_args(shell_command.clone(), &policy, vulnerable_root.as_path());
 
-        let tmpdir_env_var = std::env::var("TMPDIR")
-            .ok()
-            .map(PathBuf::from)
-            .and_then(|p| p.canonicalize().ok())
-            .map(|p| p.to_string_lossy().to_string());
-
-        let tempdir_policy_entry = if tmpdir_env_var.is_some() {
-            r#" (subpath (param "WRITABLE_ROOT_2"))"#
-        } else {
-            ""
-        };
+        let slash_tmp = Path::new("/tmp").canonicalize().expect("canonicalize /tmp");
+        let mut temp_rules = String::new();
+        let mut temp_params = Vec::new();
+        let tmpdir_env_var = policy.workspace_write_tmpdir();
+        let ambient_roots = std::iter::once(slash_tmp.as_path()).chain(
+            tmpdir_env_var
+                .as_ref()
+                .map(codex_utils_absolute_path::AbsolutePathBuf::as_path)
+                .filter(|p| *p != slash_tmp),
+        );
+        for (index, root) in ambient_roots.enumerate() {
+            let index = index + 1;
+            let param = format!("WRITABLE_ROOT_{index}");
+            temp_params.push(format!("-D{param}={}", root.display()));
+            if vulnerable_root_canonical.starts_with(root) {
+                temp_rules.push_str(&format!(
+                    r#" (require-all (subpath (param "{param}")) (require-not (subpath (param "{param}_RO_0"))) (require-not (subpath (param "{param}_RO_1"))) )"#
+                ));
+                temp_params.push(format!("-D{param}_RO_0={}", dot_git_canonical.display()));
+                temp_params.push(format!("-D{param}_RO_1={}", dot_codex_canonical.display()));
+            } else {
+                temp_rules.push_str(&format!(r#" (subpath (param "{param}"))"#));
+            }
+        }
 
         // Build the expected policy text using a raw string for readability.
         // Note that the policy includes:
         // - the base policy,
         // - read-only access to the filesystem,
-        // - write access to WRITABLE_ROOT_0 (but not its .git or .codex), WRITABLE_ROOT_1, and cwd as WRITABLE_ROOT_2.
+        // - write access to cwd (except .git and .codex), /tmp, and a distinct TMPDIR if set.
         let expected_policy = format!(
             r#"{MACOS_SEATBELT_BASE_POLICY}
 ; allow read-only file operations
 (allow file-read*)
 (allow file-write*
-(require-all (subpath (param "WRITABLE_ROOT_0")) (require-not (subpath (param "WRITABLE_ROOT_0_RO_0"))) (require-not (subpath (param "WRITABLE_ROOT_0_RO_1"))) ) (subpath (param "WRITABLE_ROOT_1")){tempdir_policy_entry}
+(require-all (subpath (param "WRITABLE_ROOT_0")) (require-not (subpath (param "WRITABLE_ROOT_0_RO_0"))) (require-not (subpath (param "WRITABLE_ROOT_0_RO_1"))) ){temp_rules}
 )
 "#,
         );
@@ -542,18 +555,8 @@ mod tests {
                 "-DWRITABLE_ROOT_0_RO_1={}",
                 dot_codex_canonical.to_string_lossy()
             ),
-            format!(
-                "-DWRITABLE_ROOT_1={}",
-                PathBuf::from("/tmp")
-                    .canonicalize()
-                    .expect("canonicalize /tmp")
-                    .to_string_lossy()
-            ),
         ];
-
-        if let Some(p) = tmpdir_env_var {
-            expected_args.push(format!("-DWRITABLE_ROOT_2={p}"));
-        }
+        expected_args.extend(temp_params);
 
         expected_args.extend(
             macos_dir_params()

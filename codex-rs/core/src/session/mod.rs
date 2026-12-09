@@ -491,6 +491,8 @@ impl Codex {
             compact_prompt: config.compact_prompt.clone(),
             approval_policy: config.approval_policy.clone(),
             sandbox_policy: config.sandbox_policy.clone(),
+            sandbox_policy_with_temp: None,
+            read_only_temp_roots: None,
             windows_sandbox_level: WindowsSandboxLevel::from_config(&config),
             cwd: config.cwd.clone(),
             codex_home: config.codex_home.clone(),
@@ -613,6 +615,11 @@ impl Codex {
     pub(crate) async fn thread_config_snapshot(&self) -> ThreadConfigSnapshot {
         let state = self.session.state.lock().await;
         state.session_configuration.thread_config_snapshot()
+    }
+
+    pub(crate) async fn declared_sandbox_policy(&self) -> SandboxPolicy {
+        let state = self.session.state.lock().await;
+        state.session_configuration.sandbox_policy.get().clone()
     }
 
     pub(crate) fn state_db(&self) -> Option<state_db::StateDbHandle> {
@@ -1208,13 +1215,17 @@ impl Session {
 
     pub(crate) async fn update_settings(
         &self,
+        sub_id: &str,
         updates: SessionSettingsUpdate,
     ) -> ConstraintResult<()> {
-        self.apply_settings_update(updates).await.map(|_| ())
+        self.apply_settings_update(sub_id, updates)
+            .await
+            .map(|_| ())
     }
 
     pub(crate) async fn apply_settings_update(
         &self,
+        sub_id: &str,
         updates: SessionSettingsUpdate,
     ) -> ConstraintResult<SessionConfiguration> {
         let (mut updated, refresh_base_instructions) = {
@@ -1231,6 +1242,7 @@ impl Session {
             (updated, refresh_base_instructions)
         };
 
+        let read_only_temp_warnings = updated.initialize_read_only_temp_roots();
         if refresh_base_instructions {
             let per_turn_config = Self::build_per_turn_config(&updated);
             let model = updated.collaboration_mode.model().to_string();
@@ -1253,8 +1265,14 @@ impl Session {
                 per_turn_config.base_instructions.is_none() && final_instruction_override.is_none();
         }
 
-        let mut state = self.state.lock().await;
-        state.session_configuration = updated.clone();
+        self.state.lock().await.session_configuration = updated.clone();
+        for message in read_only_temp_warnings {
+            self.send_event_raw(Event {
+                id: sub_id.to_owned(),
+                msg: EventMsg::Warning(WarningEvent { message }),
+            })
+            .await;
+        }
         Ok(updated)
     }
 
@@ -1280,26 +1298,50 @@ impl Session {
         )))
     }
 
+    fn permissions_settings_changed(previous: &TurnContextItem, next: &TurnContext) -> bool {
+        previous.sandbox_policy != next.sandbox_policy
+            || previous.approval_policy != next.approval_policy
+    }
+
+    fn render_permissions(&self, context: &TurnContext) -> DeveloperInstructions {
+        DeveloperInstructions::from_policy_with_read_only_tmpdir(
+            &context.sandbox_policy,
+            context.approval_policy,
+            self.services.exec_policy.current().as_ref(),
+            &context.cwd,
+            context.implicit_read_only_tmpdir.as_ref(),
+        )
+    }
+
     fn build_permissions_update_item(
         &self,
         previous: &TurnContextItem,
         next: &TurnContext,
+        history: &[ResponseItem],
     ) -> Option<ResponseItem> {
-        if previous.sandbox_policy == next.sandbox_policy
-            && previous.approval_policy == next.approval_policy
+        // A restored read-only policy can have identical effective roots but different grant origins.
+        if !Self::permissions_settings_changed(previous, next)
+            && !matches!(&next.sandbox_policy, SandboxPolicy::ReadOnly { temp_writable_roots } if !temp_writable_roots.is_empty())
         {
             return None;
         }
-
-        Some(
-            DeveloperInstructions::from_policy(
-                &next.sandbox_policy,
-                next.approval_policy,
-                self.services.exec_policy.current().as_ref(),
-                &next.cwd,
-            )
-            .into(),
-        )
+        let next = self.render_permissions(next);
+        // Render only the new policy: the old launch environment may no longer exist.
+        let previous = history.iter().rev().find_map(|item| {
+            let ResponseItem::Message { role, content, .. } = item else {
+                return None;
+            };
+            match content.as_slice() {
+                [ContentItem::InputText { text }]
+                    if role == "developer" && text.starts_with("<permissions instructions>\n") =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            }
+        });
+        let text = next.into_text();
+        (previous != Some(&text)).then(|| DeveloperInstructions::new(text).into())
     }
 
     fn build_developer_instructions_update_item(
@@ -1373,6 +1415,7 @@ impl Session {
         previous_context: &TurnContextItem,
         previous_turn_settings: Option<&PreviousTurnSettings>,
         current_context: &TurnContext,
+        history: &[ResponseItem],
     ) -> Vec<ResponseItem> {
         let mut update_items = Vec::new();
         if let Some(env_item) =
@@ -1388,7 +1431,7 @@ impl Session {
             update_items.push(model_instructions_item);
         }
         if let Some(permissions_item) =
-            self.build_permissions_update_item(previous_context, current_context)
+            self.build_permissions_update_item(previous_context, current_context, history)
         {
             update_items.push(permissions_item);
         }
@@ -2039,35 +2082,37 @@ impl Session {
     }
 
     async fn plan_input_context(&self, turn_context: &TurnContext) -> InputContextProjection {
-        let (reference_context_item, previous_turn_settings) = {
-            let state = self.state.lock().await;
-            // A replacement already contains the installed destination's context. Diff
-            // against its reference, not the model of a user input before compaction.
-            let previous = if state.completion_review.awaiting_compact_followup {
-                None
-            } else {
-                state.previous_turn_settings.clone()
-            };
-            (state.history.reference_context_item(), previous)
+        let state = self.state.lock().await;
+        // A replacement already contains the installed destination's context. Diff
+        // against its reference, not the model of a user input before compaction.
+        let previous_turn_settings = if state.completion_review.awaiting_compact_followup {
+            None
+        } else {
+            state.previous_turn_settings.as_ref()
         };
 
-        let update_items = if let Some(reference_context_item) = reference_context_item.as_ref() {
-            if reference_context_item.collaboration_mode.is_some() {
-                self.build_settings_update_items(
-                    reference_context_item,
-                    previous_turn_settings.as_ref(),
+        let update_items = match state.history.reference_context_item() {
+            Some(reference) if reference.collaboration_mode.is_some() => self
+                .build_settings_update_items(
+                    &reference,
+                    previous_turn_settings,
                     turn_context,
-                )
-            } else {
+                    state.history.raw_items(),
+                ),
+            Some(reference) => {
+                let previous_turn_settings = previous_turn_settings.cloned();
+                drop(state);
                 self.build_full_context_with_model_switch_if_needed(
-                    reference_context_item,
+                    &reference,
                     previous_turn_settings.as_ref(),
                     turn_context,
                 )
                 .await
             }
-        } else {
-            self.build_initial_context(turn_context).await
+            None => {
+                drop(state);
+                self.build_initial_context(turn_context).await
+            }
         };
 
         InputContextProjection {
@@ -2096,6 +2141,36 @@ impl Session {
             .set_reference_context_item(Some(context.reference));
     }
 
+    async fn refresh_continuation_permissions(
+        self: &Arc<Self>,
+        context: &Arc<TurnContext>,
+    ) -> CodexResult<()> {
+        let context = Arc::clone(context);
+        self.completion_review_transaction(move |session| async move {
+            let (mut reference, update) = {
+                let state = session.state.lock().await;
+                let Some(reference) = state.history.reference_context_item() else {
+                    return Ok(());
+                };
+                let update = session.build_permissions_update_item(
+                    &reference,
+                    &context,
+                    state.history.raw_items(),
+                );
+                if update.is_none() && !Self::permissions_settings_changed(&reference, &context) {
+                    return Ok(());
+                }
+                (reference, update)
+            };
+            reference.approval_policy = context.approval_policy;
+            reference.sandbox_policy.clone_from(&context.sandbox_policy);
+            session
+                .install_continuation_context(&context, update.into_iter().collect(), reference)
+                .await
+        })
+        .await?
+    }
+
     /// Without a fresh user admission, commit the messages and reference in one recorder line.
     pub(crate) async fn seed_initial_context_if_needed(
         self: &Arc<Self>,
@@ -2111,25 +2186,36 @@ impl Session {
             }
             let items = session.build_initial_context(&context).await;
             let reference = context.to_turn_context_item();
-            let recorder = session.services.rollout.lock().await.clone();
-            if let Some(recorder) = recorder {
-                recorder
-                    .record_items(&[RolloutItem::ContextSeed {
-                        items: items.clone(),
-                        reference: reference.clone(),
-                    }])
-                    .await?;
-                recorder.flush().await?;
-            }
-            let mut state = session.state.lock().await;
-            state.record_items(items.iter(), context.truncation_policy);
-            state.history.set_reference_context_item(Some(reference));
-            state.initial_context_seeded = true;
-            drop(state);
-            session.send_raw_response_items(&context, &items).await;
-            Ok(())
+            session
+                .install_continuation_context(&context, items, reference)
+                .await
         })
         .await?
+    }
+
+    async fn install_continuation_context(
+        &self,
+        context: &TurnContext,
+        items: Vec<ResponseItem>,
+        reference: TurnContextItem,
+    ) -> CodexResult<()> {
+        let recorder = self.services.rollout.lock().await.clone();
+        if let Some(recorder) = recorder {
+            recorder
+                .record_items(&[RolloutItem::ContextSeed {
+                    items: items.clone(),
+                    reference: reference.clone(),
+                }])
+                .await?;
+            recorder.flush().await?;
+        }
+        let mut state = self.state.lock().await;
+        state.record_items(items.iter(), context.truncation_policy);
+        state.history.set_reference_context_item(Some(reference));
+        state.initial_context_seeded = true;
+        drop(state);
+        self.send_raw_response_items(context, &items).await;
+        Ok(())
     }
 
     async fn persist_rollout_response_items(
@@ -2177,15 +2263,7 @@ impl Session {
     ) -> Vec<ResponseItem> {
         let mut items = Vec::<ResponseItem>::with_capacity(4);
         let shell = self.user_shell();
-        items.push(
-            DeveloperInstructions::from_policy(
-                &turn_context.sandbox_policy,
-                turn_context.approval_policy,
-                self.services.exec_policy.current().as_ref(),
-                &turn_context.cwd,
-            )
-            .into(),
-        );
+        items.push(self.render_permissions(turn_context).into());
         if let Some(developer_instructions) = turn_context.developer_instructions.as_deref() {
             items.push(DeveloperInstructions::new(developer_instructions.to_string()).into());
         }

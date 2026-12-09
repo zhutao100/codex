@@ -501,7 +501,7 @@ pub async fn override_turn_context(
         .as_ref()
         .filter(|_| model_selected)
         .map(|mode| mode.model().to_string());
-    if let Err(err) = sess.update_settings(updates.clone()).await {
+    if let Err(err) = sess.update_settings(&sub_id, updates.clone()).await {
         sess.send_event_raw(Event {
             id: sub_id,
             msg: EventMsg::Error(ErrorEvent {
