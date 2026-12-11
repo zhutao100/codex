@@ -179,10 +179,10 @@ if (-not (Ensure-Command 'cargo')) {
 Write-Host "==> Configuring Rust toolchain per rust-toolchain.toml" -ForegroundColor Cyan
 
 # Pin to the workspace toolchain and install components
-$toolchain = '1.93.0'
+$toolchain = '1.99.1'
 & rustup toolchain install $toolchain --profile minimal | Out-Host
 & rustup default $toolchain | Out-Host
-& rustup component add clippy rustfmt rust-src --toolchain $toolchain | Out-Host
+& rustup component add clippy rustfmt rust-src rust-analyzer --toolchain $toolchain | Out-Host
 
 # 6.5) LLVM/Clang (some crates/bindgen require clang/libclang)
 function Add-LLVMToPath() {

@@ -2,6 +2,10 @@
 
 ## Local build commands
 
+Run Rust commands from `codex-rs/` so rustup picks up the [workspace toolchain](../rust-toolchain.toml). Open `codex-rs/` as the editor workspace so the VS Code extension can discover and use the pinned `rust-analyzer` component instead of its bundled server.
+
+The hosted Cargo workflows explicitly select their existing CI and release compiler with `RUSTUP_TOOLCHAIN`, so cross-build targets installed for that compiler remain available when the local pin changes.
+
 Use `cargo-local` for Cargo work. The checked-in [shim](../scripts/cargo-local) installs the shared wrappers from the private `zhutao100/codex-rust-wrappers` repository if `$HOME/.local/share/codex-rust-wrappers` is absent. The first run requires access through `gh auth login` or GitHub HTTPS credentials. Subsequent runs use the local executable without checking the remote; update explicitly with `git -C "$HOME/.local/share/codex-rust-wrappers" pull --ff-only`. The shim never overwrites an existing directory or fetches for a `CARGO_LOCAL_BIN` override. Use `just-local` when a recipe calls Cargo directly.
 
 The shared wrapper owns target-directory selection, test-output filtering and platform sandboxing. Keep separate targets for independent worktrees. Confirm its selected target with `cargo-local --print-target-dir`; do not assume artifacts are in `target/`. Keep cache configuration and output captures outside the repository.
