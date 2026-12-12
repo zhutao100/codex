@@ -344,6 +344,21 @@ mod tests {
     }
 
     #[test]
+    fn bundled_profiles_survive_compact_cache_hydration() {
+        let cache = ModelsCache {
+            fetched_at: Utc::now(),
+            etag: None,
+            client_version: None,
+            models: crate::models_manager::model_presets::bundled_models().to_vec(),
+        };
+        let bytes = serde_json::to_vec(&cache).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<ModelsCache>(&bytes).unwrap(),
+            cache
+        );
+    }
+
+    #[test]
     fn invalid_template_reference_does_not_fall_back_to_base() {
         let mut model = serde_json::to_value(model_info_from_slug("model", true)).unwrap();
         model["model_messages"] = json!({"instructions_template": 0});

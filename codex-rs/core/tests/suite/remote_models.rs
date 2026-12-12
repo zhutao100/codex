@@ -20,6 +20,7 @@ use codex_core::protocol::SandboxPolicy;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::openai_models::ConfigShellToolType;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelVisibility;
@@ -59,8 +60,9 @@ const REMOTE_MODEL_SLUG: &str = "codex-test";
 
 #[test_case::test_case("gpt-6.2-sol", 500_000)]
 #[test_case::test_case("gpt-6.2-astra", 272_000)]
+#[test_case::test_case("gpt-6.3-astra", 272_000)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bundled_gpt_6_2_uses_direct_tools_without_discovery(
+async fn bundled_model_uses_direct_tools_without_discovery(
     model: &'static str,
     context_window: i64,
 ) -> Result<()> {
@@ -92,6 +94,28 @@ async fn bundled_gpt_6_2_uses_direct_tools_without_discovery(
         .await;
     assert_eq!(metadata.context_window, Some(context_window));
     assert_eq!(metadata.max_context_window, Some(872_000));
+    if model == "gpt-6.3-astra" {
+        assert_eq!(metadata.use_responses_lite, Some(true));
+        assert_eq!(
+            metadata.truncation_policy,
+            TruncationPolicyConfig::tokens(10_000)
+        );
+        assert_eq!(
+            metadata.input_modalities,
+            vec![
+                InputModality::Text,
+                InputModality::Image,
+                InputModality::Audio
+            ]
+        );
+        assert_eq!(
+            metadata
+                .model_messages
+                .as_ref()
+                .and_then(|messages| messages.instructions_template.as_ref()),
+            Some(&metadata.base_instructions)
+        );
+    }
 
     test.codex
         .submit(Op::UserInput {

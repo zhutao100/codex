@@ -47,9 +47,9 @@ Existing caches with inline instructions or single-line JSON remain readable and
 
 ## Refresh procedure
 
-The bundle covers GPT-6.2 Sol and Astra for explicit selection without discovery. It preserves their instruction templates as both template and legacy base, and retains context and reasoning metadata; it does not select code mode, a Lite transport, or unregistered tools. Offline default selection remains GPT-6.1 Sol.
+The bundle covers GPT-6.2 Sol and Astra and GPT-6.3 Astra for explicit selection without discovery. Offline default selection remains GPT-6.1 Sol. Project newer profiles onto supported fields: preserve the canonical instruction template as both template and legacy base, retain fixed efforts and context limits, and omit unregistered tools. `use_responses_lite` informs [history accounting](../../core/src/context_manager/history.rs); it does not select a Lite transport or Code Mode.
 
-The exact Sol and Astra templates include guidance to batch searches with `functions.exec` and `Promise.allSettled`. This build exposes direct tools, not that JavaScript tool. Offline selection preserves the catalog text and request settings; it does not make every directive in the template actionable.
+The GPT-6.2 templates include guidance to batch searches with `functions.exec` and `Promise.allSettled`. This build exposes direct tools, not that JavaScript tool. Offline selection preserves the catalog text and request settings; it does not make every directive in the template actionable.
 
 1. Extract only the `models` array from a server-populated cache into the bundled `{"models": [...]}` object. Resolve references before filtering or sorting the records, and restore omitted bases. Leave cache timestamps, ETags and local state out of the catalog.
 2. Project records to the supported schema before bundling. Preserve supported metadata and exact instruction text; inspect structured summaries rather than dumping full prompts. Keep base and template distinct until their consolidation can preserve [overlay fallback](model-overlay.md#effective-instructions) without a parallel compatibility path.

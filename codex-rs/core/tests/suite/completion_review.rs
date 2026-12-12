@@ -369,8 +369,12 @@ async fn automatic_clean_review_checkpoints_admission_sampling_and_review() {
     .await;
     let home = Arc::new(TempDir::new().unwrap());
     let codex = new_conversation_for_server(&server, home.clone(), |config| {
+        config.model = Some("gpt-6.3-astra".into());
+        config.review_model = Some("gpt-6.3-astra".into());
         config.model_reasoning_effort = Some(ReasoningEffort::XHigh);
         config.review_model_reasoning_effort = Some(ReasoningEffort::Max);
+        config.base_instructions = Some("main instructions".into());
+        config.post_turn_completion_review_prompt = Some("independent review rubric".into());
         config
             .features
             .enable(Feature::AutoPostTurnCompletionReview);
@@ -388,8 +392,17 @@ async fn automatic_clean_review_checkpoints_admission_sampling_and_review() {
 
     let requests = requests.requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].body_json()["reasoning"]["effort"], "xhigh");
-    assert_eq!(requests[1].body_json()["reasoning"]["effort"], "max");
+    for (request, effort) in requests.iter().zip(["xhigh", "max"]) {
+        let body = request.body_json();
+        assert_eq!(body["model"], "gpt-6.3-astra");
+        assert_eq!(body["reasoning"], serde_json::json!({"effort": effort}));
+    }
+    assert_eq!(requests[0].instructions_text(), "main instructions");
+    assert!(
+        requests[1]
+            .instructions_text()
+            .contains("independent review rubric")
+    );
     let review_packet = packet(&requests[1]);
     assert!(review_packet.contains("complete request"));
     assert_eq!(review_packet.matches("complete answer").count(), 1);
@@ -1095,13 +1108,19 @@ async fn completed_snapshot_resumes_without_persisted_turn_complete_events() {
     )
     .await;
     let home = Arc::new(TempDir::new().unwrap());
-    let codex = new_conversation_for_server(&server, home.clone(), |_| {}).await;
+    let configure = |config: &mut Config| {
+        config.model = Some("gpt-6.2-sol".into());
+        config.model_reasoning_effort = Some(ReasoningEffort::XHigh);
+        config.review_model = Some("gpt-6.3-astra".into());
+        config.review_model_reasoning_effort = Some(ReasoningEffort::Max);
+    };
+    let codex = new_conversation_for_server(&server, home.clone(), configure).await;
     submit_request(&codex, "durable request").await;
     wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let path = codex.rollout_path().unwrap();
     codex.submit(Op::Shutdown).await.unwrap();
     wait_for_event(&codex, |event| matches!(event, EventMsg::ShutdownComplete)).await;
-    let resumed = resume_conversation_for_server(&server, home.clone(), path, |_| {}).await;
+    let resumed = resume_conversation_for_server(&server, home.clone(), path, configure).await;
     resumed.submit(Op::ReviewCompletedTurn).await.unwrap();
     wait_for_event(&resumed, |event| {
         matches!(event, EventMsg::ExitedReviewMode(_))
@@ -1110,6 +1129,10 @@ async fn completed_snapshot_resumes_without_persisted_turn_complete_events() {
     wait_for_event(&resumed, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let requests = requests.requests();
     assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body_json()["model"], "gpt-6.2-sol");
+    assert_eq!(requests[0].body_json()["reasoning"]["effort"], "xhigh");
+    assert_eq!(requests[1].body_json()["model"], "gpt-6.3-astra");
+    assert_eq!(requests[1].body_json()["reasoning"]["effort"], "max");
     let context = packet(&requests[1]);
     assert!(context.contains("durable request"));
     assert!(context.contains("<candidate_final_answer><![CDATA[ exact durable answer\n]]>"));

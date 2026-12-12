@@ -1035,10 +1035,9 @@ async fn review_uses_custom_review_model_from_config(
         codex_home.path().join("config.toml"),
         format!(
             r#"
-model = "fixture-main-model"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
-model_supports_reasoning_summaries = true
-review_model = "gpt-5.1"
+review_model = "gpt-6.3-astra"
 {review_effort_setting}
 "#
         ),
@@ -1090,8 +1089,12 @@ review_model = "gpt-5.1"
     let request = request_log.single_request();
     assert_eq!(request.path(), "/v1/responses");
     let body = request.body_json();
-    assert_eq!(body["model"], "gpt-5.1");
-    assert_eq!(body["reasoning"]["effort"], expected_effort);
+    assert_eq!(body["model"], "gpt-6.3-astra");
+    assert_eq!(
+        body["reasoning"],
+        serde_json::json!({"effort": expected_effort})
+    );
+    assert_eq!(base_instructions_text(&body), REVIEW_PROMPT);
 
     let _codex_home_guard = codex_home;
     server.verify().await;

@@ -1,6 +1,6 @@
 # Selective model and runtime backports
 
-Status: proposed. Implement catalog compatibility first, then the bounded runtime changes below. These plans do not change runtime behavior or select a different main model.
+Status: [catalog compatibility and the Astra profile](../../features/model-catalog.md) implemented. Remaining: runtime changes and integrated qualification.
 
 The target is a macOS terminal session with direct tools, retained command output, automatic completion review and long-lived, append-compatible model history. The accepted constraints are a small maintenance surface, stable request prefixes and complete recovery without a live response ID. Read the [project principles](../../principles.md) and preserve the existing [model catalog](../../features/model-catalog.md), [WebSocket ownership](../../features/responses-websocket.md), [output replay](../../features/responses-output-replay.md) and [review prefix](../../features/post_turn_completion_review/request_prefix.md) contracts.
 
