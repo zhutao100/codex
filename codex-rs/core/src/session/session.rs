@@ -515,8 +515,7 @@ impl Session {
             config.active_profile.clone(),
         );
 
-        let mut default_shell = shell::default_user_shell();
-        // Create the mutable state for the Session.
+        let mut default_shell = tokio::task::spawn_blocking(shell::default_user_shell).await?;
         if config.features.enabled(Feature::ShellSnapshot) {
             ShellSnapshot::start_snapshotting(
                 config.codex_home.clone(),
