@@ -304,7 +304,7 @@ impl ChatWidget {
     pub(super) fn open_rate_limit_switch_prompt(&mut self, preset: ModelPreset) {
         let switch_model = preset.model.to_string();
         let display_name = preset.display_name.to_string();
-        let default_effort: ReasoningEffortConfig = preset.default_reasoning_effort;
+        let default_effort = Self::preset_effort_override(&preset);
 
         let switch_actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
             tx.send(AppEvent::CodexOp(Op::OverrideTurnContext {
@@ -313,14 +313,14 @@ impl ChatWidget {
                 sandbox_policy: None,
                 windows_sandbox_level: None,
                 model: Some(switch_model.clone()),
-                effort: Some(Some(default_effort)),
+                effort: Some(default_effort),
                 summary: None,
                 collaboration_mode: None,
                 personality: None,
                 service_tier: None,
             }));
             tx.send(AppEvent::UpdateModel(switch_model.clone()));
-            tx.send(AppEvent::UpdateReasoningEffort(Some(default_effort)));
+            tx.send(AppEvent::UpdateReasoningEffort(default_effort));
         })];
 
         let keep_actions: Vec<SelectionAction> = Vec::new();

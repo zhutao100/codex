@@ -5056,6 +5056,80 @@ async fn model_without_effort_choices_closes_picker_and_clears_saved_effort() ->
 }
 
 #[tokio::test]
+async fn filtered_catalog_default_leaves_effort_unset_unless_explicitly_selected() {
+    use codex_protocol::openai_models::ModelInfo;
+    use serde_json::json;
+
+    for fixed in [vec!["max"], vec!["high", "max"]] {
+        let (mut chat, mut events) = no_effort_picker_fixture().await;
+        let model = ModelsManager::construct_model_info_offline("gpt-6-luna", &chat.config);
+        let mut record = serde_json::to_value(model).unwrap();
+        record["default_reasoning_level"] = json!("persistent");
+        record["supported_reasoning_levels"] = fixed
+            .iter()
+            .copied()
+            .chain(["persistent"])
+            .map(|effort| json!({"effort": effort, "description": effort}))
+            .collect();
+        let preset = ModelPreset::from(serde_json::from_value::<ModelInfo>(record).unwrap());
+
+        for (steps, expected) in [(0, None), (fixed.len(), Some(ReasoningEffortConfig::Max))] {
+            chat.open_model_popup_with_presets(vec![preset.clone()]);
+            chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+            let AppEvent::OpenReasoningPopup { model } = events.try_recv().unwrap() else {
+                panic!("expected the effort picker");
+            };
+            chat.open_reasoning_popup(model);
+            let popup = render_bottom_popup(&chat, 80);
+            assert!(popup.contains("Model default"), "{popup}");
+            assert!(
+                !popup.contains("(default)") && !popup.contains("persistent"),
+                "{popup}"
+            );
+            for _ in 0..steps {
+                chat.handle_key_event(KeyEvent::from(KeyCode::Down));
+            }
+            chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+            let mut overrides = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    AppEvent::CodexOp(Op::OverrideTurnContext {
+                        effort: Some(effort),
+                        ..
+                    })
+                    | AppEvent::UpdateReasoningEffort(effort)
+                    | AppEvent::PersistModelSelection { effort, .. } => overrides.push(effort),
+                    _ => {}
+                }
+            }
+            assert_eq!(overrides, vec![expected; 3]);
+            assert!(chat.bottom_pane.no_modal_or_popup_active());
+        }
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_switch_clears_unadvertised_effort() {
+    let (mut chat, mut events) = no_effort_picker_fixture().await;
+    let preset = get_available_model(&chat, "fixture-custom-model");
+    chat.open_rate_limit_switch_prompt(preset);
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+
+    assert!(matches!(
+        events.try_recv(),
+        Ok(AppEvent::CodexOp(Op::OverrideTurnContext {
+            effort: Some(None),
+            ..
+        }))
+    ));
+    assert!(matches!(events.try_recv(), Ok(AppEvent::UpdateModel(_))));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(AppEvent::UpdateReasoningEffort(None))
+    ));
+}
+
+#[tokio::test]
 async fn model_shortcut_leaves_unadvertised_effort_unset() {
     let (mut chat, mut events) = no_effort_picker_fixture().await;
     let presets = chat

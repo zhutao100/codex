@@ -58,8 +58,11 @@ impl<T: HttpTransport, A: AuthProvider> ModelsClient<T, A> {
         let ModelsResponse { models } = serde_json::from_slice::<ModelsResponse>(&resp.body)
             .map_err(|e| {
                 ApiError::Stream(format!(
-                    "failed to decode models response: {e}; body: {}",
-                    String::from_utf8_lossy(&resp.body)
+                    "failed to decode models response: {:?} at line {} column {} (body: {} bytes)",
+                    e.classify(),
+                    e.line(),
+                    e.column(),
+                    resp.body.len()
                 ))
             })?;
 
@@ -76,6 +79,8 @@ mod tests {
     use codex_client::Response;
     use codex_client::StreamResponse;
     use codex_client::TransportError;
+    use codex_protocol::openai_models::InputModality;
+    use codex_protocol::openai_models::ReasoningEffort;
     use http::HeaderMap;
     use http::StatusCode;
     use pretty_assertions::assert_eq;
@@ -84,28 +89,17 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    #[derive(Clone)]
+    #[derive(Clone, Default)]
     struct CapturingTransport {
         last_request: Arc<Mutex<Option<Request>>>,
-        body: Arc<ModelsResponse>,
+        body: Vec<u8>,
         etag: Option<String>,
-    }
-
-    impl Default for CapturingTransport {
-        fn default() -> Self {
-            Self {
-                last_request: Arc::new(Mutex::new(None)),
-                body: Arc::new(ModelsResponse { models: Vec::new() }),
-                etag: None,
-            }
-        }
     }
 
     #[async_trait]
     impl HttpTransport for CapturingTransport {
         async fn execute(&self, req: Request) -> Result<Response, TransportError> {
             *self.last_request.lock().unwrap() = Some(req);
-            let body = serde_json::to_vec(&*self.body).unwrap();
             let mut headers = HeaderMap::new();
             if let Some(etag) = &self.etag {
                 headers.insert(ETAG, etag.parse().unwrap());
@@ -113,7 +107,7 @@ mod tests {
             Ok(Response {
                 status: StatusCode::OK,
                 headers,
-                body: body.into(),
+                body: self.body.clone().into(),
             })
         }
 
@@ -150,12 +144,9 @@ mod tests {
 
     #[tokio::test]
     async fn appends_client_version_query() {
-        let response = ModelsResponse { models: Vec::new() };
-
         let transport = CapturingTransport {
-            last_request: Arc::new(Mutex::new(None)),
-            body: Arc::new(response),
-            etag: None,
+            body: br#"{"models":[]}"#.to_vec(),
+            ..Default::default()
         };
 
         let client = ModelsClient::new(
@@ -187,38 +178,40 @@ mod tests {
 
     #[tokio::test]
     async fn parses_models_response() {
-        let response = ModelsResponse {
-            models: vec![
-                serde_json::from_value(json!({
-                    "slug": "gpt-test",
-                    "display_name": "gpt-test",
-                    "description": "desc",
-                    "default_reasoning_level": "medium",
-                    "supported_reasoning_levels": [{"effort": "low", "description": "low"}, {"effort": "medium", "description": "medium"}, {"effort": "high", "description": "high"}],
-                    "shell_type": "shell_command",
-                    "visibility": "list",
-                    "minimal_client_version": [0, 99, 0],
-                    "supported_in_api": true,
-                    "priority": 1,
-                    "upgrade": null,
-                    "base_instructions": "base instructions",
-                    "supports_reasoning_summaries": false,
-                    "support_verbosity": false,
-                    "default_verbosity": null,
-                    "apply_patch_tool_type": null,
-                    "truncation_policy": {"mode": "bytes", "limit": 10_000},
-                    "supports_parallel_tool_calls": false,
-                    "context_window": 272_000,
-                    "experimental_supported_tools": [],
-                }))
-                .unwrap(),
-            ],
-        };
+        let sol = json!({
+            "slug": "gpt-6.2-sol",
+            "display_name": "gpt-test",
+            "description": "desc",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [{"effort": "low", "description": "low"}, {"effort": "medium", "description": "medium"}, {"effort": "high", "description": "high"}],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": [0, 99, 0],
+            "supported_in_api": true,
+            "priority": 1,
+            "upgrade": null,
+            "base_instructions": "base instructions",
+            "supports_reasoning_summaries": false,
+            "support_verbosity": false,
+            "default_verbosity": null,
+            "apply_patch_tool_type": null,
+            "truncation_policy": {"mode": "bytes", "limit": 10_000},
+            "supports_parallel_tool_calls": false,
+            "context_window": 272_000,
+            "experimental_supported_tools": [],
+        });
+        let mut astra = sol.clone();
+        astra["slug"] = json!("gpt-6.3-astra");
+        astra["input_modalities"] = json!(["text", "image", "audio"]);
+        astra["default_reasoning_level"] = json!("persistent");
+        astra["supported_reasoning_levels"] = json!([
+            {"effort": "max", "description": "maximum"},
+            {"effort": "persistent", "description": "long-running"},
+        ]);
 
         let transport = CapturingTransport {
-            last_request: Arc::new(Mutex::new(None)),
-            body: Arc::new(response),
-            etag: None,
+            body: serde_json::to_vec(&json!({"models": [sol, astra]})).unwrap(),
+            ..Default::default()
         };
 
         let client = ModelsClient::new(
@@ -232,20 +225,47 @@ mod tests {
             .await
             .expect("request should succeed");
 
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].slug, "gpt-test");
-        assert_eq!(models[0].supported_in_api, true);
-        assert_eq!(models[0].priority, 1);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0], serde_json::from_value::<ModelInfo>(sol).unwrap());
+        assert_eq!(models[1].slug, "gpt-6.3-astra");
+        assert!(models[1].input_modalities.contains(&InputModality::Audio));
+        assert_eq!(models[1].default_reasoning_level, None);
+        assert_eq!(models[1].supported_reasoning_levels.len(), 1);
+        assert_eq!(
+            models[1].supported_reasoning_levels[0].effort,
+            ReasoningEffort::Max
+        );
+    }
+
+    #[tokio::test]
+    async fn decode_error_omits_body_and_rejected_value() {
+        let body = br#"{"models":[{"base_instructions":"private instructions","priority":"private value"}]}"#;
+        let client = ModelsClient::new(
+            CapturingTransport {
+                body: body.to_vec(),
+                ..Default::default()
+            },
+            provider("https://example.com"),
+            DummyAuth,
+        );
+        let ApiError::Stream(message) = client
+            .list_models("0.177.1", HeaderMap::new())
+            .await
+            .unwrap_err()
+        else {
+            panic!("expected a catalog decode error");
+        };
+        assert!(message.contains("Data at line 1 column "));
+        assert!(message.ends_with(&format!("(body: {} bytes)", body.len())));
+        assert!(!message.contains("private"));
     }
 
     #[tokio::test]
     async fn list_models_includes_etag() {
-        let response = ModelsResponse { models: Vec::new() };
-
         let transport = CapturingTransport {
-            last_request: Arc::new(Mutex::new(None)),
-            body: Arc::new(response),
+            body: br#"{"models":[]}"#.to_vec(),
             etag: Some("\"abc\"".to_string()),
+            ..Default::default()
         };
 
         let client = ModelsClient::new(

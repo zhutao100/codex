@@ -255,6 +255,7 @@ where
 mod tests {
     use super::*;
     use crate::models_manager::model_info::model_info_from_slug;
+    use codex_protocol::openai_models::InputModality;
     use codex_protocol::openai_models::ModelInstructionsVariables;
     use codex_protocol::openai_models::ModelMessages;
     use pretty_assertions::assert_eq;
@@ -268,6 +269,8 @@ mod tests {
 
         let template = "Shared instructions\n# Personality\n{{ personality }}\n".repeat(256);
         let mut canonical = model_info_from_slug("canonical", true);
+        canonical.input_modalities.push(InputModality::Audio);
+        canonical.default_reasoning_level = None;
         canonical.base_instructions = template.clone();
         canonical.model_messages = Some(ModelMessages {
             instructions_template: Some(template.clone()),
@@ -292,12 +295,18 @@ mod tests {
             client_version: Some("1.2.3".to_string()),
             models: vec![canonical, different_base, base_only],
         };
-        let legacy = serde_json::to_vec_pretty(&json!({
+        let mut legacy = json!({
             "fetched_at": old_cache.fetched_at,
             "etag": old_cache.etag,
             "client_version": old_cache.client_version,
             "models": old_cache.models,
-        }))?;
+        });
+        legacy["models"][0]["default_reasoning_level"] = json!("persistent");
+        legacy["models"][0]["supported_reasoning_levels"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"effort": "persistent", "description": "long-running"}));
+        let legacy = serde_json::to_vec_pretty(&legacy)?;
         fs::write(&path, &legacy).await?;
         assert_eq!(manager.load_fresh("1.2.3").await.as_ref(), Some(&old_cache));
 

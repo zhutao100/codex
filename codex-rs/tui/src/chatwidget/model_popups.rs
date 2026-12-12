@@ -208,7 +208,7 @@ impl ChatWidget {
             let description =
                 (!preset.description.is_empty()).then_some(preset.description.to_string());
             let is_current = preset.model.as_str() == self.current_model();
-            let needs_effort_picker = preset.supported_reasoning_efforts.len() > 1;
+            let needs_effort_picker = Self::needs_effort_picker(&preset);
             let preset_for_action = preset.clone();
             let actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
                 let preset_for_event = preset_for_action.clone();
@@ -251,6 +251,15 @@ impl ChatWidget {
         .then_some(effort)
     }
 
+    fn needs_effort_picker(preset: &ModelPreset) -> bool {
+        match preset.supported_reasoning_efforts.as_slice() {
+            [] => false,
+            // Without a fixed default, omission and the one advertised effort are distinct.
+            [_] => Self::preset_effort_override(preset).is_none(),
+            _ => true,
+        }
+    }
+
     pub(super) fn model_selection_actions(
         model_for_action: String,
         effort_for_action: Option<ReasoningEffortConfig>,
@@ -287,83 +296,52 @@ impl ChatWidget {
 
     /// Open a popup to choose the reasoning effort (stage 2) for the given model.
     pub(crate) fn open_reasoning_popup(&mut self, preset: ModelPreset) {
-        match preset.supported_reasoning_efforts.as_slice() {
-            [] => {
-                let effort = Self::preset_effort_override(&preset);
-                self.apply_model_and_effort(preset.model, effort);
-                return;
-            }
-            [choice] => {
-                self.apply_model_and_effort(preset.model, Some(choice.effort));
-                return;
-            }
-            _ => {}
+        let default_effort = Self::preset_effort_override(&preset);
+        if !Self::needs_effort_picker(&preset) {
+            let effort = preset
+                .supported_reasoning_efforts
+                .first()
+                .map(|choice| choice.effort)
+                .or(default_effort);
+            self.apply_model_and_effort(preset.model, effort);
+            return;
         }
-        let default_effort: ReasoningEffortConfig = preset.default_reasoning_effort;
-        let supported = preset.supported_reasoning_efforts;
 
-        struct EffortChoice {
-            stored: Option<ReasoningEffortConfig>,
-            display: ReasoningEffortConfig,
-        }
-        let mut choices: Vec<EffortChoice> = Vec::new();
-        for effort in ReasoningEffortConfig::iter() {
-            if supported.iter().any(|option| option.effort == effort) {
-                choices.push(EffortChoice {
-                    stored: Some(effort),
-                    display: effort,
-                });
-            }
-        }
-        let default_choice: Option<ReasoningEffortConfig> = choices
-            .iter()
-            .any(|choice| choice.stored == Some(default_effort))
-            .then_some(Some(default_effort))
-            .flatten()
-            .or_else(|| choices.iter().find_map(|choice| choice.stored))
-            .or(Some(default_effort));
-
-        let model_slug = preset.model.to_string();
-        let is_current_model = self.current_model() == preset.model.as_str();
-        let highlight_choice = if is_current_model {
-            self.effective_reasoning_effort()
-        } else {
-            default_choice
-        };
-        let selection_choice = highlight_choice.or(default_choice);
-        let initial_selected_idx = choices
-            .iter()
-            .position(|choice| choice.stored == selection_choice)
-            .or_else(|| {
-                selection_choice
-                    .and_then(|effort| choices.iter().position(|choice| choice.display == effort))
+        let model_slug = preset.model;
+        let is_current_model = self.current_model() == model_slug;
+        let current_effort = self.effective_reasoning_effort();
+        let mut items = Vec::new();
+        if default_effort.is_none() {
+            items.push(SelectionItem {
+                name: "Model default".into(),
+                description: Some("Leave reasoning effort unset.".into()),
+                is_current: is_current_model && current_effort.is_none(),
+                actions: Self::model_selection_actions(model_slug.clone(), None),
+                dismiss_on_select: true,
+                ..Default::default()
             });
-        let mut items: Vec<SelectionItem> = Vec::new();
-        for choice in choices.iter() {
-            let effort = choice.display;
+        }
+
+        let mut initial_selected_idx = None;
+        for effort in ReasoningEffortConfig::iter() {
+            let Some(choice) = preset
+                .supported_reasoning_efforts
+                .iter()
+                .find(|choice| choice.effort == effort)
+            else {
+                continue;
+            };
             let mut effort_label = Self::reasoning_effort_label(effort).to_string();
-            if choice.stored == default_choice {
+            if Some(effort) == default_effort {
+                initial_selected_idx = Some(items.len());
                 effort_label.push_str(" (default)");
             }
 
-            let description = choice
-                .stored
-                .and_then(|effort| {
-                    supported
-                        .iter()
-                        .find(|option| option.effort == effort)
-                        .map(|option| option.description.to_string())
-                })
-                .filter(|text| !text.is_empty());
-
-            let model_for_action = model_slug.clone();
-            let actions = Self::model_selection_actions(model_for_action, choice.stored);
-
             items.push(SelectionItem {
                 name: effort_label,
-                description,
-                is_current: is_current_model && choice.stored == highlight_choice,
-                actions,
+                description: (!choice.description.is_empty()).then(|| choice.description.clone()),
+                is_current: is_current_model && current_effort == Some(effort),
+                actions: Self::model_selection_actions(model_slug.clone(), Some(effort)),
                 dismiss_on_select: true,
                 ..Default::default()
             });

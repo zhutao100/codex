@@ -7,6 +7,8 @@ use codex_core::models_manager::manager::RefreshStrategy;
 use codex_core::models_manager::overlay::ModelInfoPatch;
 use codex_core::models_manager::overlay::ModelOverlay;
 use codex_core::models_manager::overlay::ModelOverlayEntry;
+use codex_core::protocol::EventMsg;
+use codex_core::protocol::Op;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
@@ -16,6 +18,7 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::openai_models::default_input_modalities;
+use codex_protocol::user_input::UserInput;
 use core_test_support::responses;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -23,6 +26,7 @@ use core_test_support::responses::ev_response_created;
 use core_test_support::responses::sse;
 use core_test_support::responses::sse_response;
 use core_test_support::test_codex::test_codex;
+use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde::Deserialize;
 use serde::Serialize;
@@ -120,6 +124,85 @@ async fn openai_uses_advertised_effort_with_summaries_disabled(
         json!([])
     };
     assert_eq!(body["include"], include);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsupported_catalog_default_and_failed_refresh_preserve_explicit_effort() -> Result<()> {
+    core_test_support::skip_if_no_network_unless_localhost!(Ok(()));
+
+    let server = MockServer::start().await;
+    let mut model = test_remote_model(REMOTE_MODEL, 1);
+    model.default_reasoning_level = None;
+    let mut wire = serde_json::to_value(&model)?;
+    wire["default_reasoning_level"] = json!("persistent");
+    wire["supported_reasoning_levels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"effort": "persistent", "description": "long-running"}));
+    for invalid in [false, true] {
+        if invalid {
+            wire["supported_reasoning_levels"][0]["effort"] = json!(false);
+        }
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": [wire]})))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let test = test_codex()
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_config(|config| {
+            config.model = Some(REMOTE_MODEL.into());
+            config.model_reasoning_effort = Some(ReasoningEffort::Low);
+        })
+        .build(&server)
+        .await?;
+    let path = test.config.codex_home.join(CACHE_FILE);
+    let cached = tokio::fs::read(&path).await?;
+    assert_eq!(read_cache(&path).await?.models, vec![model.clone()]);
+    let presets = test
+        .thread_manager
+        .list_models(&test.config, RefreshStrategy::Online)
+        .await;
+    let preset = presets
+        .iter()
+        .find(|preset| preset.model == REMOTE_MODEL)
+        .unwrap();
+    assert_eq!(
+        preset.supported_reasoning_efforts,
+        model.supported_reasoning_levels
+    );
+    assert_eq!(tokio::fs::read(path).await?, cached);
+
+    let sample = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("explicit"),
+            ev_completed("explicit"),
+        ]),
+    )
+    .await;
+    // A full UserTurn with effort: None would explicitly clear the configured override.
+    test.codex
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "use the selected effort".into(),
+                text_elements: vec![],
+            }],
+            final_output_json_schema: None,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    assert_eq!(
+        sample.single_request().body_json()["reasoning"],
+        json!({"effort":"low"})
+    );
     Ok(())
 }
 

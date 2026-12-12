@@ -1,6 +1,6 @@
 # Catalog compatibility and GPT-6.3 Astra
 
-Status: proposed. Complete catalog compatibility before adding the bundled Astra profile. Preserve the selected main model, reviewer effort, instruction overrides, and existing request protocol.
+Status: [catalog compatibility](../../features/model-catalog.md#contract) implemented. Next: adapt and qualify the bundled Astra profile.
 
 ## Why this work is needed
 

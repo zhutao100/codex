@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 use strum::IntoEnumIterator;
 use strum_macros::Display;
@@ -71,6 +72,8 @@ pub enum InputModality {
     Text,
     /// Image attachments included in user turns.
     Image,
+    /// Advertised audio capability, not an audio input item.
+    Audio,
 }
 
 /// Backward-compatible default when `input_modalities` is omitted on the wire.
@@ -88,6 +91,44 @@ pub struct ReasoningEffortPreset {
     pub effort: ReasoningEffort,
     /// Short human description shown next to the effort in UIs.
     pub description: String,
+}
+
+// Catalogs can mix fixed efforts with selectors for modes this client does not implement.
+// Validate the record before filtering, and keep config and request decoding strict.
+fn catalog_effort(selector: String) -> Option<ReasoningEffort> {
+    ReasoningEffort::deserialize(serde_json::Value::String(selector)).ok()
+}
+
+fn deserialize_default_effort<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ReasoningEffort>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.and_then(catalog_effort))
+}
+
+fn deserialize_effort_presets<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ReasoningEffortPreset>, D::Error> {
+    use serde_json::Value;
+
+    // Serde's derived struct decoder also accepts positional arrays. Require named fields.
+    let records = Vec::<serde_json::Map<String, Value>>::deserialize(deserializer)?;
+    let mut presets = Vec::with_capacity(records.len());
+    for mut record in records {
+        let (Some(Value::String(selector)), Some(Value::String(description))) =
+            (record.remove("effort"), record.remove("description"))
+        else {
+            return Err(serde::de::Error::custom(
+                "expected string effort and description",
+            ));
+        };
+        if let Some(effort) = catalog_effort(selector) {
+            presets.push(ReasoningEffortPreset {
+                effort,
+                description,
+            });
+        }
+    }
+    Ok(presets)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq)]
@@ -223,8 +264,13 @@ pub struct ModelInfo {
     pub slug: String,
     pub display_name: String,
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default_effort",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_reasoning_level: Option<ReasoningEffort>,
+    #[serde(deserialize_with = "deserialize_effort_presets")]
     pub supported_reasoning_levels: Vec<ReasoningEffortPreset>,
     pub shell_type: ConfigShellToolType,
     pub visibility: ModelVisibility,
@@ -512,6 +558,48 @@ mod tests {
             personality_friendly: Some("friendly".to_string()),
             personality_pragmatic: Some("pragmatic".to_string()),
         }
+    }
+
+    #[test]
+    fn catalog_filters_only_unknown_effort_strings() {
+        let mut model = test_model(None);
+        model.supported_reasoning_levels = ReasoningEffort::iter()
+            .map(|effort| ReasoningEffortPreset {
+                effort,
+                description: effort.to_string(),
+            })
+            .collect();
+        let mut record = serde_json::to_value(&model).unwrap();
+        record["default_reasoning_level"] = serde_json::json!("persistent");
+        record["supported_reasoning_levels"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                1,
+                serde_json::json!({"effort": "future", "description": "not a fixed effort"}),
+            );
+        let decoded: ModelInfo = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(decoded, model);
+        assert_eq!(
+            ModelPreset::from(decoded).supported_reasoning_efforts,
+            model.supported_reasoning_levels
+        );
+        assert!(serde_json::from_str::<ReasoningEffort>(r#""persistent""#).is_err());
+
+        for malformed in [
+            serde_json::json!(["persistent", "not an object"]),
+            serde_json::json!({"effort": "persistent"}),
+            serde_json::json!({"description": "missing effort"}),
+            serde_json::json!({"effort": 1, "description": "not a string"}),
+            serde_json::json!({"effort": null, "description": "not a string"}),
+            serde_json::json!({"effort": "future", "description": false}),
+        ] {
+            let mut invalid = record.clone();
+            invalid["supported_reasoning_levels"][1] = malformed;
+            assert!(serde_json::from_value::<ModelInfo>(invalid).is_err());
+        }
+        record["default_reasoning_level"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<ModelInfo>(record).is_err());
     }
 
     #[test]

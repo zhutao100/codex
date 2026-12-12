@@ -17,6 +17,13 @@
             "image"
           ],
           "type": "string"
+        },
+        {
+          "description": "Advertised audio capability, not an audio input item.",
+          "enum": [
+            "audio"
+          ],
+          "type": "string"
         }
       ]
     },
