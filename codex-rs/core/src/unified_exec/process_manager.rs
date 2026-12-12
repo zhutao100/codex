@@ -205,7 +205,7 @@ impl UnifiedExecProcessManager {
                 cwd,
                 Some(process_id),
                 Arc::clone(&transcript),
-                output.clone(),
+                &output,
                 exit,
                 wall_time,
             )

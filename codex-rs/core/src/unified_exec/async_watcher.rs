@@ -143,7 +143,7 @@ pub(crate) fn spawn_exit_watcher(
             cwd,
             Some(process_id),
             transcript,
-            String::new(),
+            "",
             exit_code,
             duration,
         )
@@ -195,7 +195,7 @@ pub(crate) async fn emit_exec_end_for_unified_exec(
     cwd: PathBuf,
     process_id: Option<String>,
     transcript: Arc<Mutex<HeadTailBuffer>>,
-    fallback_output: String,
+    fallback_output: &str,
     exit_code: i32,
     duration: Duration,
 ) {
@@ -250,23 +250,70 @@ fn split_valid_utf8_prefix_with_max(buffer: &mut Vec<u8>, max_bytes: usize) -> O
     Some(byte)
 }
 
-async fn resolve_aggregated_output(
-    transcript: &Arc<Mutex<HeadTailBuffer>>,
-    fallback: String,
-) -> String {
+async fn resolve_aggregated_output(transcript: &Mutex<HeadTailBuffer>, fallback: &str) -> String {
     let guard = transcript.lock().await;
     if guard.retained_bytes() == 0 {
-        return fallback;
+        return fallback.to_owned();
     }
 
-    String::from_utf8_lossy(&guard.to_bytes()).to_string()
+    String::from_utf8_lossy(&guard.to_bytes()).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Duration;
+    use super::EventMsg;
+    use super::HeadTailBuffer;
+    use super::Mutex;
+    use super::emit_exec_end_for_unified_exec;
     use super::split_valid_utf8_prefix_with_max;
-
+    use crate::session::tests::make_session_and_context_with_rx;
     use pretty_assertions::assert_eq;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn completion_event_prefers_transcript_and_preserves_fallback_fields() {
+        let (session, turn, events) = make_session_and_context_with_rx().await;
+        for (bytes, fallback, expected) in [
+            (&b""[..], "preview", "preview"),
+            (b"", "", ""),
+            (b"a\xffb", "preview", "a\u{fffd}b"),
+            (b"background", "", "background"),
+        ] {
+            let mut transcript = HeadTailBuffer::default();
+            transcript.push_chunk(bytes.to_vec());
+            emit_exec_end_for_unified_exec(
+                session.clone(),
+                turn.clone(),
+                "call".into(),
+                vec!["cmd".into()],
+                turn.cwd.clone(),
+                Some("job".into()),
+                Arc::new(Mutex::new(transcript)),
+                fallback,
+                7,
+                Duration::ZERO,
+            )
+            .await;
+            let mut completions =
+                std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event.msg {
+                    EventMsg::ExecCommandEnd(end) => Some(end),
+                    _ => None,
+                });
+            let end = completions.next().expect("unified exec completion");
+            assert!(completions.next().is_none());
+            assert_eq!(
+                (
+                    end.stdout.as_str(),
+                    end.stderr.as_str(),
+                    end.aggregated_output.as_str(),
+                    end.formatted_output.as_str(),
+                    end.exit_code
+                ),
+                (expected, "", expected, expected, 7)
+            );
+        }
+    }
 
     #[test]
     fn split_valid_utf8_prefix_respects_max_bytes_for_ascii() {

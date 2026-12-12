@@ -80,10 +80,10 @@ async fn abrupt_exit_before_and_after_outcome_admission() -> anyhow::Result<()> 
         for id in ["first", "second"] {
             // A bounded shell lifetime even if the test loses its host process.
             let cmd = format!(
-                "printf x >> count-{id}; printf {id}; for i in $(seq 100); do test -e release-{id} && exit 17; sleep 0.1; done; exit 99"
+                "printf x >> count-{id}; printf '%04096d<{id}>%04096d' 1 2; for i in $(seq 100); do test -e release-{id} && exit 17; sleep 0.1; done; exit 99"
             );
             calls.push(ev_function_call(id, "exec_command", &json!({
-                "cmd":cmd,"shell":"/bin/sh","login":false,"yield_time_ms":250,"wait_for_completion":true
+                "cmd":cmd,"shell":"/bin/sh","login":false,"yield_time_ms":250,"wait_for_completion":true,"max_output_tokens":64
             }).to_string()));
         }
         calls.push(ev_completed("jobs"));
@@ -212,6 +212,11 @@ async fn abrupt_exit_before_and_after_outcome_admission() -> anyhow::Result<()> 
         let acknowledgment = request
             .function_call_output_text("second")
             .context("second job")?;
+        assert!(
+            acknowledgment.contains("tokens truncated"),
+            "{acknowledgment}"
+        );
+        assert!(!acknowledgment.contains("<second>"));
         let locator = acknowledgment
             .lines()
             .find_map(|s| s.strip_prefix("Output artifact "))
@@ -220,7 +225,7 @@ async fn abrupt_exit_before_and_after_outcome_admission() -> anyhow::Result<()> 
         let read = mount_function_call_agent_response(
             &server,
             "read",
-            &json!({"artifact":locator,"stream":"stdout","offset":0,"limit":6}).to_string(),
+            &json!({"artifact":locator,"stream":"stdout","offset":4096,"limit":8}).to_string(),
             "read_exec_output",
         )
         .await;
@@ -240,7 +245,7 @@ async fn abrupt_exit_before_and_after_outcome_admission() -> anyhow::Result<()> 
             }),
             "{bytes}"
         );
-        assert!(bytes.contains("\"second\""), "{bytes}");
+        assert!(bytes.contains("\"<second>\""), "{bytes}");
     }
     Ok(())
 }
