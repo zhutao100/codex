@@ -809,13 +809,20 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
     skip_if_no_network_unless_localhost!();
 
     let plan = r#"{"plan":[{"step":"Verify the review","status":"completed"}]}"#;
+    let with_replay = |mut event: serde_json::Value, opaque: &str| {
+        event["item"]["encrypted_content"] = json!(opaque);
+        event
+    };
     let review = |id, evaluation, fix_actions_advised| {
         vec![
             ev_response_created(id),
-            ev_assistant_message(
-                id,
-                &json!({"evaluation": evaluation, "fix_actions_advised": fix_actions_advised})
-                    .to_string(),
+            with_replay(
+                ev_assistant_message(
+                    id,
+                    &json!({"evaluation": evaluation, "fix_actions_advised": fix_actions_advised})
+                        .to_string(),
+                ),
+                "review-only",
             ),
             ev_completed(id),
         ]
@@ -824,28 +831,43 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
         vec![
             vec![
                 ev_response_created("initial"),
-                ev_assistant_message("candidate", "Initial complete answer."),
+                with_replay(
+                    ev_assistant_message("candidate", "Initial complete answer."),
+                    "opaque-initial",
+                ),
                 ev_completed("initial"),
             ],
             vec![
                 ev_response_created("followup-1"),
                 ev_reasoning_item("reasoning", &["Check the advisory."], &[]),
-                ev_function_call("plan-1", "update_plan", plan),
+                with_replay(
+                    ev_function_call("plan-1", "update_plan", plan),
+                    "opaque-plan-1",
+                ),
                 ev_completed("followup-1"),
             ],
             vec![
                 ev_response_created("followup-2"),
-                ev_function_call("plan-2", "update_plan", plan),
+                with_replay(
+                    ev_function_call("plan-2", "update_plan", plan),
+                    "opaque-plan-2",
+                ),
                 ev_completed("followup-2"),
             ],
             vec![
                 ev_response_created("replacement"),
-                ev_assistant_message("replacement-answer", "Complete verified replacement."),
+                with_replay(
+                    ev_assistant_message("replacement-answer", "Complete verified replacement."),
+                    "opaque-replacement",
+                ),
                 ev_completed("replacement"),
             ],
             vec![
                 ev_response_created("final-replacement"),
-                ev_assistant_message("final-answer", "Final checked replacement."),
+                with_replay(
+                    ev_assistant_message("final-answer", "Final checked replacement."),
+                    "opaque-final",
+                ),
                 ev_completed("final-replacement"),
             ],
             vec![ev_response_created("new-scope"), ev_completed("new-scope")],
@@ -857,6 +879,7 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
     .await;
     let mut builder = test_codex().with_config(|config| {
         config.responses_transport = codex_core::config::types::ResponsesTransport::Auto;
+        config.features.enable(Feature::OutputTokenReplay);
         config
             .features
             .enable(Feature::AutoPostTurnCompletionReview);
@@ -887,6 +910,12 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
         vec![6, 1, 1, 1]
     );
     let initial = connections[0][0].body_json();
+    assert!(
+        initial["include"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("output.encrypted_content"))
+    );
     let followup = connections[0][1].body_json();
     assert_eq!(followup["previous_response_id"], "initial");
     assert_eq!(followup["prompt_cache_key"], initial["prompt_cache_key"]);
@@ -931,7 +960,25 @@ async fn responses_websocket_completion_review_followup_uses_incremental_create(
     );
     let new_scope = connections[0][5].body_json();
     assert_eq!(new_scope.get("previous_response_id"), None);
+    assert_eq!(new_scope["tools"], initial["tools"]);
     let items = new_scope["input"].as_array().unwrap();
+    assert_eq!(items[0], initial["input"][0]);
+    // A fresh scope drops review frames, not the sampled work that surrounded them.
+    let replay = items
+        .iter()
+        .filter(|item| item["role"] == "assistant" || item["type"] == "function_call")
+        .map(|item| &item["encrypted_content"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        json!(replay),
+        json!([
+            "opaque-initial",
+            "opaque-plan-1",
+            "opaque-plan-2",
+            "opaque-replacement",
+            "opaque-final"
+        ])
+    );
     assert_eq!(
         items.last(),
         Some(&json!(message_item("A new user scope.")))

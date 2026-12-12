@@ -333,6 +333,7 @@ async fn run_compact_task_inner(
     let rollout_item = RolloutItem::TurnContext(turn_context.to_turn_context_item());
     sess.persist_rollout_items(&[rollout_item]).await;
 
+    client_session.retry_websocket_at_request_start();
     let completed_output = loop {
         // Clone is required because of the loop
         let turn_input = history

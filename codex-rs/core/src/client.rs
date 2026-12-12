@@ -104,6 +104,41 @@ pub const X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER: &str =
 const OPENAI_BETA_HEADER: &str = "OpenAI-Beta";
 const RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE: &str = "responses_websockets=2026-02-06";
 const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WEBSOCKET_FALLBACK_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Default)]
+struct WebsocketState {
+    cached: Option<CachedWebsocketConnection>,
+    fallback: Option<HttpFallback>,
+    // A task can hold a completed connection outside the pool until history is accepted.
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HttpFallback {
+    UpgradeRequired,
+    Cooldown {
+        cause: &'static str,
+        retry_at: tokio::time::Instant,
+    },
+}
+
+impl HttpFallback {
+    fn cooldown(cause: &'static str, delay: Option<Duration>) -> Self {
+        let delay = delay.unwrap_or_default().max(WEBSOCKET_FALLBACK_COOLDOWN);
+        Self::Cooldown {
+            cause,
+            retry_at: tokio::time::Instant::now() + delay,
+        }
+    }
+
+    fn cause(self) -> &'static str {
+        match self {
+            Self::UpgradeRequired => "upgrade_required",
+            Self::Cooldown { cause, .. } => cause,
+        }
+    }
+}
 
 /// Session-scoped state shared by all [`ModelClient`] clones.
 ///
@@ -121,8 +156,7 @@ struct ModelClientState {
     include_timing_metrics: bool,
     output_token_replay_enabled: bool,
     beta_features_header: Option<String>,
-    http_fallback_cause: OnceLock<&'static str>,
-    cached_websocket_connection: StdMutex<Option<CachedWebsocketConnection>>,
+    websocket: StdMutex<WebsocketState>,
     cache_trace: Arc<cache_trace::CacheTrace>,
 }
 
@@ -132,8 +166,7 @@ struct ModelClientState {
 /// (auth, provider selection, conversation id, feature-gated request behavior, and transport
 /// fallback state).
 ///
-/// WebSocket fallback is session-scoped: once a turn activates the HTTP fallback, subsequent turns
-/// will also use HTTP for the remainder of the session.
+/// Only a new foreground request can lift a transient HTTP fallback.
 ///
 /// Turn-scoped settings (model selection, reasoning controls, telemetry context, and turn metadata)
 /// are passed explicitly to the relevant methods to keep turn lifetime visible at the call site.
@@ -165,6 +198,8 @@ pub struct ModelClientSession {
     pub(crate) cache_attempt: usize,
     provider: ModelProviderInfo,
     websocket_owner: WebsocketOwner,
+    websocket_generation: u64,
+    http_fallback: Option<HttpFallback>,
     connection: Option<ApiWebSocketConnection>,
     request_auth: Option<SocketAuth>,
     continuation_reset_reason: Option<&'static str>,
@@ -196,7 +231,7 @@ enum WebsocketResponse {
 
 enum WebsocketOwner {
     Shared,
-    OneShot { http_fallback: bool },
+    OneShot,
 }
 
 /// The request projection and its owner are chosen together, after auth resolution.
@@ -268,6 +303,7 @@ impl PreparedResponses {
 }
 
 pub(crate) struct CachedWebsocketConnection {
+    generation: u64,
     provider: ModelProviderInfo,
     auth: SocketAuth,
     connection: ApiWebSocketConnection,
@@ -290,10 +326,7 @@ impl std::fmt::Debug for CachedWebsocketConnection {
 
 enum WebsocketStreamOutcome {
     Stream(ResponseStream),
-    FallbackToHttp {
-        cause: &'static str,
-        trace_reason: &'static str,
-    },
+    FallbackToHttp(HttpFallback),
 }
 
 impl ModelClient {
@@ -329,8 +362,7 @@ impl ModelClient {
                 include_timing_metrics,
                 output_token_replay_enabled,
                 beta_features_header,
-                http_fallback_cause: OnceLock::new(),
-                cached_websocket_connection: StdMutex::new(None),
+                websocket: StdMutex::default(),
                 cache_trace: Default::default(),
             }),
         }
@@ -360,12 +392,7 @@ impl ModelClient {
 
     /// Use the parent's request identity and transport policy, not its connection or fallback slot.
     pub(crate) fn new_one_shot_session(&self, provider: ModelProviderInfo) -> ModelClientSession {
-        self.new_session_with_websocket_owner(
-            provider,
-            WebsocketOwner::OneShot {
-                http_fallback: false,
-            },
-        )
+        self.new_session_with_websocket_owner(provider, WebsocketOwner::OneShot)
     }
 
     fn new_session_with_websocket_owner(
@@ -373,12 +400,15 @@ impl ModelClient {
         provider: ModelProviderInfo,
         websocket_owner: WebsocketOwner,
     ) -> ModelClientSession {
+        let state = self.websocket_state();
         ModelClientSession {
             client: self.clone(),
             cache_operation: CacheOperation::Other,
             cache_attempt: 1,
             provider,
             websocket_owner,
+            websocket_generation: state.generation,
+            http_fallback: state.fallback,
             connection: None,
             request_auth: None,
             continuation_reset_reason: None,
@@ -546,54 +576,61 @@ impl ModelClient {
         request_telemetry
     }
 
+    fn websocket_state(&self) -> std::sync::MutexGuard<'_, WebsocketState> {
+        self.state
+            .websocket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn take_cached_websocket_connection(
         &self,
         provider: &ModelProviderInfo,
         auth: SocketAuth,
     ) -> Option<CachedWebsocketConnection> {
-        let mut cached = self
-            .state
-            .cached_websocket_connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let connection = cached.take()?;
+        let connection = self.websocket_state().cached.take()?;
 
         (connection.auth == auth && connection.provider == *provider).then_some(connection)
     }
 
     pub(crate) fn store_cached_websocket_connection(&self, connection: CachedWebsocketConnection) {
-        let mut cached = self
-            .state
-            .cached_websocket_connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.state.http_fallback_cause.get().is_none() {
-            *cached = Some(connection);
+        let mut state = self.websocket_state();
+        if state.fallback.is_none() && state.generation == connection.generation {
+            state.cached = Some(connection);
         }
     }
 
     pub(crate) fn discard_cached_websocket_continuation(&self) {
-        if let Some(cached) = self
-            .state
-            .cached_websocket_connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(cached) = self.websocket_state().cached.as_mut() {
             cached.continuation = None;
         }
-    }
-
-    fn clear_cached_websocket_connection(&self) {
-        *self
-            .state
-            .cached_websocket_connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
 impl ModelClientSession {
+    /// Called outside the retry loop. An HTTP attempt that crosses the deadline stays on HTTP.
+    pub(crate) fn retry_websocket_at_request_start(&mut self) {
+        if !self.responses_websocket_enabled()
+            || !matches!(self.websocket_owner, WebsocketOwner::Shared)
+        {
+            return;
+        }
+        let mut state = self.client.websocket_state();
+        if let Some(HttpFallback::Cooldown { retry_at, .. }) = state.fallback
+            && tokio::time::Instant::now() >= retry_at
+        {
+            state.fallback = None;
+            state.generation += 1;
+        }
+        self.http_fallback = state.fallback;
+        if self.websocket_generation != state.generation {
+            self.websocket_generation = state.generation;
+            drop(state);
+            self.drop_websocket_connection();
+            self.continuation_reset_reason = Some("websocket_recovered");
+        }
+    }
+
     pub(crate) fn reset_after_compaction(&mut self) {
         self.continuation_reset_reason.get_or_insert("other");
         if self.websocket_last_request.is_some() && self.get_last_response().is_none() {
@@ -634,7 +671,7 @@ impl ModelClientSession {
         &mut self,
         retain_chain: bool,
     ) -> Option<CachedWebsocketConnection> {
-        if self.disable_websockets() || !matches!(self.websocket_owner, WebsocketOwner::Shared) {
+        if self.http_fallback.is_some() || !matches!(self.websocket_owner, WebsocketOwner::Shared) {
             return None;
         }
         let connection = self.connection.take()?;
@@ -648,6 +685,7 @@ impl ModelClientSession {
             None => None,
         };
         Some(CachedWebsocketConnection {
+            generation: self.websocket_generation,
             provider: self.provider.clone(),
             auth,
             connection,
@@ -663,16 +701,6 @@ impl ModelClientSession {
             return None;
         }
         self.take_cacheable_connection(true)
-    }
-
-    fn disable_websockets(&self) -> bool {
-        self.client.state.http_fallback_cause.get().is_some()
-            || matches!(
-                self.websocket_owner,
-                WebsocketOwner::OneShot {
-                    http_fallback: true
-                }
-            )
     }
 
     fn responses_websocket_enabled(&self) -> bool {
@@ -1066,7 +1094,10 @@ impl ModelClientSession {
             self.bind_request_auth(api_auth.socket_auth(request_auth.auth_mode));
             if matches!(self.websocket_owner, WebsocketOwner::Shared) {
                 // An intervening HTTP send must not leave an older route's chain in the pool.
-                self.client.clear_cached_websocket_connection();
+                let mut state = self.client.websocket_state();
+                if state.generation == self.websocket_generation {
+                    state.cached = None;
+                }
             }
             let transport = ReqwestTransport::new(build_reqwest_client());
             let compression = self.responses_request_compression(request_auth.auth_mode);
@@ -1185,10 +1216,9 @@ impl ModelClientSession {
                 Err(ApiError::Transport(TransportError::Http { status, .. }))
                     if status == StatusCode::UPGRADE_REQUIRED =>
                 {
-                    return Ok(WebsocketStreamOutcome::FallbackToHttp {
-                        cause: "upgrade_required",
-                        trace_reason: "websocket_upgrade_required",
-                    });
+                    return Ok(WebsocketStreamOutcome::FallbackToHttp(
+                        HttpFallback::UpgradeRequired,
+                    ));
                 }
                 Err(err) => return Err(map_api_error(err).into()),
             };
@@ -1204,10 +1234,9 @@ impl ModelClientSession {
             let wire = match connection.prepare_request(&request) {
                 Ok(wire) => wire,
                 Err(ApiError::WebsocketMessageTooLarge) => {
-                    return Ok(WebsocketStreamOutcome::FallbackToHttp {
-                        cause: "websocket_message_too_large",
-                        trace_reason: "websocket_message_too_large",
-                    });
+                    return Ok(WebsocketStreamOutcome::FallbackToHttp(
+                        HttpFallback::cooldown("websocket_message_too_large", None),
+                    ));
                 }
                 Err(err) => return Err(map_api_error(err).into()),
             };
@@ -1302,14 +1331,18 @@ impl ModelClientSession {
         let wire_api = self.provider.wire_api;
         match wire_api {
             WireApi::Responses => {
-                let supports_websocket = self.responses_websocket_enabled();
-                let fallback_active = self.disable_websockets();
-                let mut http_reason = if supports_websocket && fallback_active {
-                    "sticky_websocket_fallback"
-                } else {
+                let http_reason = if !self.responses_websocket_enabled() {
                     "full"
-                };
-                if supports_websocket && !fallback_active {
+                } else if let Some(fallback) = self
+                    .http_fallback
+                    .or_else(|| self.client.websocket_state().fallback)
+                {
+                    self.http_fallback = Some(fallback);
+                    match fallback {
+                        HttpFallback::UpgradeRequired => "websocket_disabled",
+                        HttpFallback::Cooldown { .. } => "websocket_cooldown",
+                    }
+                } else {
                     match self
                         .stream_responses_websocket(
                             prompt,
@@ -1323,15 +1356,15 @@ impl ModelClientSession {
                         .await?
                     {
                         WebsocketStreamOutcome::Stream(stream) => return Ok(stream),
-                        WebsocketStreamOutcome::FallbackToHttp {
-                            cause,
-                            trace_reason,
-                        } => {
-                            self.switch_to_http(otel_manager, cause);
-                            http_reason = trace_reason;
+                        WebsocketStreamOutcome::FallbackToHttp(fallback) => {
+                            self.switch_to_http(otel_manager, fallback);
+                            match fallback {
+                                HttpFallback::UpgradeRequired => "websocket_upgrade_required",
+                                HttpFallback::Cooldown { cause, .. } => cause,
+                            }
                         }
                     }
-                }
+                };
 
                 self.stream_responses_api(
                     prompt,
@@ -1348,7 +1381,7 @@ impl ModelClientSession {
         }
     }
 
-    /// Permanently disables WebSockets for this Codex session and resets WebSocket state.
+    /// Start an HTTP cooldown after a message-size failure or exhausted WebSocket retries.
     ///
     /// Returns whether the failed request should retry immediately on HTTP.
     pub(crate) fn try_switch_fallback_transport(
@@ -1357,38 +1390,37 @@ impl ModelClientSession {
         error: &CodexErr,
         retries_exhausted: bool,
     ) -> bool {
-        if matches!(error, CodexErr::WebsocketMessageTooLarge) {
-            return self.switch_to_http(otel_manager, "websocket_message_too_large")
-                || self.disable_websockets();
-        }
-        retries_exhausted && self.switch_to_http(otel_manager, "stream_retries_exhausted")
-    }
-
-    fn switch_to_http(&mut self, otel_manager: &OtelManager, cause: &'static str) -> bool {
-        if !self.responses_websocket_enabled() || self.disable_websockets() {
+        if self.http_fallback.is_some() || !self.responses_websocket_enabled() {
             return false;
         }
-        let activated = match &mut self.websocket_owner {
-            WebsocketOwner::Shared => self.client.state.http_fallback_cause.set(cause).is_ok(),
-            WebsocketOwner::OneShot { http_fallback } => {
-                *http_fallback = true;
-                true
-            }
+        let (cause, delay) = match error {
+            CodexErr::WebsocketMessageTooLarge => ("websocket_message_too_large", None),
+            _ if !retries_exhausted => return false,
+            CodexErr::Stream(_, delay) => ("stream_retries_exhausted", *delay),
+            _ => ("stream_retries_exhausted", None),
         };
-        if activated {
-            warn!("falling back to HTTP");
-            otel_manager.counter(
-                "codex.transport.fallback_to_http",
-                1,
-                &[("from_wire_api", "responses_websocket")],
-            );
+        self.switch_to_http(otel_manager, HttpFallback::cooldown(cause, delay));
+        true
+    }
 
-            if matches!(self.websocket_owner, WebsocketOwner::Shared) {
-                self.client.clear_cached_websocket_connection();
+    fn switch_to_http(&mut self, otel_manager: &OtelManager, fallback: HttpFallback) {
+        self.http_fallback = Some(fallback);
+        self.drop_websocket_connection();
+        if matches!(self.websocket_owner, WebsocketOwner::Shared) {
+            let mut state = self.client.websocket_state();
+            if matches!(fallback, HttpFallback::UpgradeRequired)
+                || (state.fallback.is_none() && state.generation == self.websocket_generation)
+            {
+                state.fallback = Some(fallback);
+                state.cached = None;
             }
-            self.drop_websocket_connection();
         }
-        activated
+        warn!(?fallback, "falling back to HTTP");
+        otel_manager.counter(
+            "codex.transport.fallback_to_http",
+            1,
+            &[("from_wire_api", "responses_websocket")],
+        );
     }
 }
 
@@ -1950,6 +1982,7 @@ mod tests {
             ),
         ] {
             client.store_cached_websocket_connection(CachedWebsocketConnection {
+                generation: 0,
                 provider: provider.clone(),
                 auth: owner,
                 connection: connect_test_websocket(&provider).await,
@@ -1986,6 +2019,7 @@ mod tests {
         let connection = connect_test_websocket(&provider).await;
 
         client.store_cached_websocket_connection(CachedWebsocketConnection {
+            generation: 0,
             provider: provider.clone(),
             auth: CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey)),
             connection,
@@ -2006,6 +2040,42 @@ mod tests {
                 .is_none()
         );
 
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_respects_server_delay_and_rejects_late_socket_returns() {
+        skip_if_no_network_unless_localhost!();
+        let server = start_websocket_server(vec![Vec::new()]).await;
+        let provider = test_websocket_provider(&server);
+        let client = test_model_client(provider.clone());
+        let mut owner = client.new_session();
+        owner.cache_operation = CacheOperation::Work;
+        owner.connection = Some(connect_test_websocket(&provider).await);
+        owner.request_auth = Some(CoreAuthProvider::default().socket_auth(Some(AuthMode::ApiKey)));
+        let staged = owner.take_completed_ordinary_websocket().unwrap();
+        let mut session = client.new_session();
+        let otel = test_otel_manager();
+        let error = CodexErr::Stream("disconnect".into(), Some(Duration::from_secs(420)));
+        tokio::time::pause();
+        assert!(session.try_switch_fallback_transport(&otel, &error, true));
+        tokio::time::advance(WEBSOCKET_FALLBACK_COOLDOWN).await;
+        session.retry_websocket_at_request_start();
+        assert!(session.http_fallback.is_some());
+        assert!(!session.try_switch_fallback_transport(&otel, &error, true));
+        tokio::time::advance(Duration::from_secs(120)).await;
+        let mut title = client.new_one_shot_session(provider);
+        title.retry_websocket_at_request_start();
+        assert!(client.websocket_state().fallback.is_some());
+        session.retry_websocket_at_request_start();
+        assert!(session.http_fallback.is_none());
+        assert_eq!(
+            session.continuation_reset_reason,
+            Some("websocket_recovered")
+        );
+        client.store_cached_websocket_connection(staged);
+        assert!(client.websocket_state().cached.is_none());
+        tokio::time::resume();
         server.shutdown().await;
     }
 

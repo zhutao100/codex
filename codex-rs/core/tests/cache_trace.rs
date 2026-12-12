@@ -167,7 +167,7 @@ async fn compare_completed_work_and_sibling_compact_on_http_and_websocket() -> R
             assert!(work.contains("transport_reason=\"websocket_upgrade_required\""));
             assert!(work.contains("http_fallback_cause=\"upgrade_required\""));
             assert!(work.contains("http_retries=1"));
-            assert!(notes.contains("transport_reason=\"sticky_websocket_fallback\""));
+            assert!(notes.contains("transport_reason=\"websocket_disabled\""));
             assert!(notes.contains("http_retries=0"));
         } else {
             assert!(!work.contains("http_fallback_cause="));

@@ -13,6 +13,7 @@ use codex_core::models_manager::overlay::ModelOverlayEntry;
 use codex_core::protocol::EventMsg;
 use codex_core::protocol::Op;
 use codex_core::protocol::SessionSource;
+use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::user_input::UserInput;
 use core_test_support::load_default_config_for_test;
@@ -141,16 +142,24 @@ async fn websocket_fallback_switches_to_http_after_retries_exhausted() -> Result
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_fallback_is_sticky_across_turns() -> Result<()> {
+#[test_case::test_case(426, 1; "upgrade required is permanent")]
+#[test_case::test_case(503, 2; "retry exhaustion permits a later probe")]
+#[tokio::test]
+async fn websocket_fallback_across_turns(status: u16, attempts: usize) -> Result<()> {
     skip_if_no_network_unless_localhost!(Ok(()));
 
     let server = responses::start_mock_server().await;
+    Mock::given(method("GET"))
+        .and(path_regex(".*/responses$"))
+        .respond_with(ResponseTemplate::new(status))
+        .mount(&server)
+        .await;
     let response_mock = mount_sse_sequence(
         &server,
         vec![
             sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
             sse(vec![ev_response_created("resp-2"), ev_completed("resp-2")]),
+            sse(vec![ev_response_created("resp-3"), ev_completed("resp-3")]),
         ],
     )
     .await;
@@ -169,6 +178,8 @@ async fn websocket_fallback_is_sticky_across_turns() -> Result<()> {
 
     test.submit_turn("first").await?;
     test.submit_turn("second").await?;
+    advance_cooldown().await;
+    test.submit_turn("third").await?;
 
     let requests = server.received_requests().await.unwrap_or_default();
     let websocket_attempts = requests
@@ -180,10 +191,106 @@ async fn websocket_fallback_is_sticky_across_turns() -> Result<()> {
         .filter(|req| req.method == Method::POST && req.url.path().ends_with("/responses"))
         .count();
 
-    assert_eq!(websocket_attempts, 1);
-    assert_eq!(http_attempts, 2);
-    assert_eq!(response_mock.requests().len(), 2);
+    assert_eq!(websocket_attempts, attempts);
+    assert_eq!(http_attempts, 3);
+    assert_eq!(response_mock.requests().len(), 3);
 
+    Ok(())
+}
+
+async fn advance_cooldown() {
+    // Run real socket I/O with the clock ticking, advancing only at a known request boundary.
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn http_retry_crossing_cooldown_recovers_full_history_then_suffix() -> Result<()> {
+    skip_if_no_network_unless_localhost!(Ok(()));
+
+    let http = responses::start_mock_server().await;
+    let posts = mount_sse_sequence(
+        &http,
+        vec![
+            sse(vec![ev_response_created("interrupted")]),
+            sse(vec![
+                ev_response_created("http"),
+                ev_assistant_message("result", "HTTP answer"),
+                ev_completed("http"),
+            ]),
+        ],
+    )
+    .await;
+    let SizeFixture {
+        base_url,
+        uploads,
+        mut server,
+    } = start_size_fixture(&http, WireCase::RejectToolRound).await?;
+    let test = test_codex()
+        .with_config(move |config| {
+            config.features.enable(Feature::OutputTokenReplay);
+            config.web_search_mode = Some(WebSearchMode::Live);
+            config.model_provider.base_url = Some(base_url);
+            config.responses_transport = ResponsesTransport::Auto;
+            config.model_provider.supports_websockets = true;
+            config.model_provider.stream_max_retries = Some(1);
+            config.model_provider.request_max_retries = Some(0);
+        })
+        .build(&http)
+        .await?;
+    test.codex
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "first".into(),
+                text_elements: vec![],
+            }],
+            final_output_json_schema: None,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::StreamError(_))
+    })
+    .await;
+    advance_cooldown().await;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    let posts = posts.requests();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0].input(), posts[1].input());
+    test.submit_turn("second").await?;
+    test.submit_turn("third").await?;
+
+    let uploads = uploads.lock().await;
+    assert_eq!(uploads.len(), 4);
+    assert_eq!(uploads[1]["previous_response_id"], "ws-1");
+    let recovered = &uploads[2];
+    assert!(recovered.get("previous_response_id").is_none());
+    let input = recovered["input"].as_array().context("full replay")?;
+    assert!(input.starts_with(&posts[1].input()));
+    assert!(
+        input
+            .iter()
+            .any(|item| item["encrypted_content"] == "encoded-call")
+    );
+    assert!(
+        input
+            .iter()
+            .any(|item| item["content"][0]["text"] == "HTTP answer")
+    );
+    assert_eq!(input.last().unwrap()["content"][0]["text"], "second");
+    assert_eq!(uploads[3]["previous_response_id"], "ws-3");
+    let suffix = uploads[3]["input"].as_array().context("suffix")?;
+    assert_eq!(suffix.len(), 1);
+    assert_eq!(suffix[0]["content"][0]["text"], "third");
+    for request in &uploads[2..] {
+        assert_eq!(request["tools"], uploads[0]["tools"]);
+        assert_eq!(request["reasoning"], uploads[0]["reasoning"]);
+    }
+    drop(uploads);
+    server.shutdown().await;
     Ok(())
 }
 
@@ -472,7 +579,8 @@ async fn serve_size_fixture(
             );
             output["item"]["encrypted_content"] = json!("encoded-call");
         }
-        for event in [ev_response_created("ws"), output, ev_completed("ws")] {
+        let id = format!("ws-{n}");
+        for event in [ev_response_created(&id), output, ev_completed(&id)] {
             socket.send(Message::text(event.to_string())).await?;
         }
     }

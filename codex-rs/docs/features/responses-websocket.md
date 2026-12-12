@@ -30,7 +30,7 @@ If any condition fails, send a full `response.create` with no previous response 
 |Physical socket|May be cached between client sessions only for the same provider and effective handshake credentials (auth mode, bearer token, and account ID). A closed socket, account switch, or token rotation requires a new handshake.|
 |Last full request and completed response ID/output|One ordinary chain may travel with the socket. A terminal sample is staged on the owning task and published only after history flush and task acceptance. Changes to provider or effective credentials invalidate the socket and chain together. A shared HTTP request also retires the pooled chain, including when visiting an HTTP-only provider and later returning to the old one. Never persist these IDs.|
 |`x-codex-turn-state`|Capture from response headers/metadata and send through request-scoped `response.create.client_metadata`. Neither a new turn nor a credential change within a turn inherits the prior routing token.|
-|HTTP fallback selection|Session-owned and sticky once activated. A naming helper respects that selection; its own fallback does not disable the ordinary transport.|
+|HTTP fallback selection|Shared by the session, pinned through retries of a logical request. A naming helper respects that selection; its own fallback does not disable the ordinary transport.|
 
 Create a fresh `ModelClientSession` and routing token for every logical turn. Reuse it for that turn's sampling and retries. Ordinary U2 and a review-derived repair may reuse the accepted connection and chain when their full projection extends the previous input and output. Ordinary `/continue` after pause or interruption and restart reconstruct full requests. The title uses a one-shot socket with the same request identity; an independent completion reviewer has its own client. Neither can replace the ordinary chain.
 
@@ -43,11 +43,13 @@ Create a fresh `ModelClientSession` and routing token for every logical turn. Re
 |Pause after protocol completion during local processing|A healthy socket may survive; its logical request/response chain still does not cross into `/continue`.|
 |Successful compaction|Clear the logical chain; keep the socket only if its last response completed. The replacement becomes the next full request.|
 |History rewrite or changed request properties|Fail incremental eligibility and send full input.|
-|HTTP 426 during upgrade|Switch to HTTP.|
+|HTTP 426 during upgrade|Switch to HTTP for the rest of the session.|
 |Advertised message limit exceeded, or close 1009 before any received text frame|Switch directly to HTTP without spending the WebSocket retry budget. Replay the complete logical request. A title retries on its one-shot client without changing the main chain or transport.|
-|Retryable stream errors exhaust provider retry budget|Switch once to HTTP, reset retries, and keep subsequent turns on HTTP.|
+|Retryable stream errors exhaust provider retry budget|Switch once to HTTP and reset retries.|
 |Connection lifetime-limit error|Treat as retryable, discard the closed connection, and reconnect.|
 |Wrapped `previous_response_not_found`|Use the normal stream retry budget; resend complete surviving input without the stale ID. Other invalid requests remain terminal.|
+
+Size and retry-exhaustion fallback start a five-minute monotonic cooldown, extended by a longer server delay on the triggering error. Only the start of ordinary work or foreground streaming compaction reconsiders an expired deadline. Notes, titles and retries cannot lift or renew it. Recovery requires a fresh handshake and full surviving input without `previous_response_id`; a connection staged before recovery cannot be returned to the new pool. Only a later compatible request can use a suffix.
 
 A connection is cacheable only when no request is outstanding or its completion receiver yields a finished response. Both an empty receiver and a closed receiver without a result are non-cacheable. The mapper's exact completed output moves with the baseline; probing completion must not discard it. An unaccepted or failed rollout owner cannot publish a chain. Transport continuation is an optimization, not a durability or inference-cache receipt.
 
@@ -71,9 +73,9 @@ Record full versus suffix bytes, handshake count, retries and reported cached an
 
 |Concern|Entry point|
 |---|---|
-|Eligibility, state cache, sticky fallback|[`core/src/client.rs`](../../core/src/client.rs): `prepare_websocket_request`, `get_incremental_items`, `response_create_properties_match`, `reset_after_compaction`, `ModelClientSession::drop`|
+|Eligibility, state cache, recovery|[`core/src/client.rs`](../../core/src/client.rs): `retry_websocket_at_request_start`, `prepare_websocket_request`, `get_incremental_items`, `response_create_properties_mismatch`, `reset_after_compaction`, `ModelClientSession::drop`|
 |Wire types and connection I/O|[`codex-api/src/common.rs`](../../codex-api/src/common.rs), [`responses_websocket.rs`](../../codex-api/src/endpoint/responses_websocket.rs)|
 |Shared event semantics|[`codex-api/src/sse/responses.rs`](../../codex-api/src/sse/responses.rs)|
 |Retry budget and cancellation|[`core/src/session/turn.rs`](../../core/src/session/turn.rs), [`core/src/client_common.rs`](../../core/src/client_common.rs)|
 
-[`client_websockets.rs`](../../core/tests/suite/client_websockets.rs) checks compatible U2/U3 suffixes, fresh turn routing, review repair and new-scope replay, stale-ID and idle reconnect, pause/continue, compaction, restart, and provider isolation across both transports. [`completion_review_tests.rs`](../../core/src/session/completion_review_tests.rs) checks that a refused capture cannot publish a staged chain. [`auto_rename_thread.rs`](../../core/tests/suite/auto_rename_thread.rs) exercises title and reviewer ownership. [`websocket_fallback.rs`](../../core/tests/suite/websocket_fallback.rs) covers full-history replay, isolated title fallback, upgrade failure, retry exhaustion, and sticky fallback. Use the localhost-capable test guard; a skipped fixture is not transport coverage. These tests establish wire behavior and lifecycle, not live-service latency or cache-hit rates.
+[`client_websockets.rs`](../../core/tests/suite/client_websockets.rs) checks compatible U2/U3 suffixes, fresh turn routing, review repair and new-scope replay, stale-ID and idle reconnect, pause/continue, compaction, restart, and provider isolation across both transports. [`completion_review_tests.rs`](../../core/src/session/completion_review_tests.rs) checks that a refused capture cannot publish a staged chain. [`auto_rename_thread.rs`](../../core/tests/suite/auto_rename_thread.rs) exercises title and reviewer ownership. [`websocket_fallback.rs`](../../core/tests/suite/websocket_fallback.rs) covers full-history replay, isolated title fallback, upgrade failure, retry exhaustion, and cooldown expiry during HTTP retry. Use the localhost-capable test guard; a skipped fixture is not transport coverage. These tests establish wire behavior and lifecycle, not live-service latency or cache-hit rates.

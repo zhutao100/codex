@@ -1,6 +1,6 @@
 # Selective runtime backports
 
-Status: proposed; implementation and validation remain pending. These changes preserve the existing [transport ownership contract](../../features/responses-websocket.md#state-ownership), completion-review admission, retained command output and ordered model history.
+Status: [WebSocket recovery](../../features/responses-websocket.md#lifecycle-and-fallback) implemented. Remaining: shell discovery and unified-exec fallback borrowing.
 
 ## P1: Recover WebSockets after transient HTTP fallback
 

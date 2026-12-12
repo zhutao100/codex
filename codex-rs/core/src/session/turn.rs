@@ -2139,6 +2139,9 @@ async fn run_sampling_request(
     .with_tools(tools);
 
     let mut retries = 0;
+    if matches!(purpose, SamplingPurpose::Work) {
+        client_session.retry_websocket_at_request_start();
+    }
     client_session.cache_attempt = 0;
     loop {
         // Price each attempt, including the suffix of a failed stream. Auth may still

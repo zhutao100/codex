@@ -178,7 +178,7 @@ impl ModelClientSession {
             transport,
             reason,
             fallback_cause: if transport == "http" && reason != "full" {
-                self.client.state.http_fallback_cause.get().copied()
+                self.http_fallback.map(HttpFallback::cause)
             } else {
                 None
             },

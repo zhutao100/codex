@@ -402,6 +402,7 @@ async fn request_compaction(
     token: &CancellationToken,
 ) -> CodexResult<(CompactionOutput, SentCompactInput)> {
     client.cache_operation = crate::client::CacheOperation::Compact;
+    client.retry_websocket_at_request_start();
     client.cache_attempt = 0;
     let max_retries = context.provider.stream_max_retries().min(2);
     let mut retries = 0;
