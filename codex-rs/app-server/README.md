@@ -103,7 +103,7 @@ Raw Responses items in resume payloads and raw item notifications can include op
 - `turn/active` — list currently active turns for threads loaded in memory; returns `{ data: [{ threadId, turnId }] }`.
 - `review/start` — kick off Codex’s automated reviewer for a thread; responds like `turn/start` and emits `item/started`/`item/completed` notifications with `enteredReviewMode` and `exitedReviewMode` items, plus a final assistant `agentMessage` containing the review.
 - `command/exec` — run a single command under the server sandbox without starting a thread/turn (handy for utilities and validation).
-- `model/list` — list available models (with reasoning effort options and optional `upgrade` model ids).
+- `model/list` — list available models with supported fixed reasoning efforts, advertised `inputModalities` and optional `upgrade` model ids. An `audio` capability is catalog metadata only; `turn/start` does not accept audio input.
 - `experimentalFeature/list` — list experimental feature flags with metadata (flag name, display name, description, announcement, enabled/default-enabled) and cursor pagination.
 - `collaborationMode/list` — list available collaboration mode presets (experimental, no pagination).
 - `skills/list` — list skills for one or more `cwd` values (optional `forceReload`).
@@ -133,7 +133,7 @@ Start a fresh thread when you need a new Codex conversation.
     "model": "gpt-6.1-sol",
     "cwd": "$HOME/project",
     "approvalPolicy": "never",
-    "sandbox": "workspaceWrite",
+    "sandbox": "workspace-write",
     "personality": "friendly",
     "serviceTier": "fast",
     // Experimental: requires opt-in

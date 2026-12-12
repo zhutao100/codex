@@ -31,6 +31,8 @@ Only the selected `openai` provider identity participates in remote discovery; f
 
 [Model discovery](../../core/src/models_manager/manager.rs) uses the compiled `CODEX_VERSION_OVERRIDE`, or `CARGO_PKG_VERSION` when unset. [Version normalization](../../core/src/models_manager/mod.rs) removes prerelease and build metadata: `1.2.3-alpha.4+build.5` becomes `1.2.3`.
 
+The [Git build switch](../../build.rs) `GIT_VERSION_OVERRIDE_CARGO_PKG_VERSION` affects the package version displayed by `codex --version`. That label can differ from the shared version used for discovery, the user agent and the TUI. Check `client_version` in a fresh cache rather than inferring catalog compatibility from the CLI label.
+
 Use this same normalized version in the `/models` query, persisted `models_cache.json` and compatibility checks. A mismatched cache is ignored and refreshed normally; no manual migration is needed. Runtime environment changes do not alter a compiled version. TTL and ETag behavior are independent of version normalization.
 
 The disk TTL is five minutes. A changed response ETag triggers refresh; a matching one reads and validates the cache but rewrites its timestamp only after half the TTL. Renewal does not change the server snapshot or extend a different ETag or client version. Each WebSocket handshake contributes one hint on its first generation. Later response metadata can announce a new ETag; the old handshake hint is not repeated on subsequent requests.
