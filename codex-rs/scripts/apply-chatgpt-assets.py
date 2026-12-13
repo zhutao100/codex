@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Selectively install the measured ChatGPT 30866 kit. Preview unless --apply is given."""
+"""Selectively install a measured ChatGPT kit. Preview unless --apply is given."""
 
 import argparse
 import hashlib
@@ -14,7 +14,7 @@ import tomllib
 
 
 SOURCE_SHA256 = "fce7d71480e81fac1e3012b5889db454e2d6571f583d5c19a141e1df22862792"
-PLUGINS = {"computer-use", "latex", "plan", "visualize", "documents", "pdf", "presentations", "template-creator"}
+LEGACY_PLUGINS = {"computer-use", "latex", "plan", "visualize", "documents", "pdf", "presentations", "template-creator"}
 NATIVE_APP = "Codex Computer Use.app"
 TEAM = "2DC432GLL2"
 
@@ -48,6 +48,24 @@ def unpack(kit: Path, store: Path, name: str, sha: str) -> Path:
     return root
 
 
+def configure_tool_host(catalog: Path, store: Path, app: Path) -> None:
+    root = catalog / "plugins/computer-use"
+    verify_signature(root / NATIVE_APP, "com.openai.sky.CUAService")
+    node = app / "Contents/Resources/cua_node/bin/node"
+    server = {
+        "command": str(node),
+        "args": ["${CODEX_PLUGIN_ROOT}/chatgpt-node-repl.mjs", str(store / "tool-host")],
+        "startup_timeout_sec": 45,
+    }
+    path = root / ".mcp.json"
+    value = {"mcpServers": {"node_repl": server}}
+    if path.exists():
+        if json.loads(path.read_text()) != value:
+            raise ValueError(f"not replacing another tool host: {path}")
+    else:
+        path.write_text(json.dumps(value, indent=2) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("assets", nargs="*", metavar="ASSET")
@@ -61,14 +79,16 @@ def main() -> None:
     if digest(kit / "source.json") != SOURCE_SHA256:
         parser.error("source.json does not identify the matching first-launch kit")
     source = json.loads((kit / "source.json").read_text())
+    legacy = source["build"] == "30866"
+    plugins = LEGACY_PLUGINS if legacy else set(source["plugins"])
     skills = {f"skill:{name}" for name in source["system_skills"]}
     selected = list(dict.fromkeys(args.assets))
-    if unknown := set(selected) - (PLUGINS | skills):
+    if unknown := set(selected) - (plugins | skills):
         parser.error(f"not an installable selection: {', '.join(sorted(unknown))}")
     if not selected:
         if args.apply:
             parser.error("select at least one asset")
-        print("Selections:", " ".join(sorted(PLUGINS | skills)))
+        print("Selections:", " ".join(sorted(plugins | skills)))
         return
     home = args.home.expanduser().resolve()
     store = home / "imports" / f"chatgpt-{source['build']}"
@@ -81,7 +101,7 @@ def main() -> None:
     cfg = tomllib.loads(toml.read_text()) if toml.exists() else {}
     env = os.environ | {"CODEX_HOME": str(home)}
     cli = shutil.which(args.codex)
-    packages = [n for n in selected if n in PLUGINS]
+    packages = [n for n in selected if n in plugins]
     if packages and not cli:
         parser.error("custom codex executable not found")
 
@@ -98,23 +118,31 @@ def main() -> None:
             parser.error(f"{market} is already registered to a different source")
         needed.append(name)
 
-    # An existing skill-only installation can still need its REPL. Respect
+    hosted = not legacy and "computer-use" in needed
+    other_cua = any(
+        key.startswith("computer-use@") and value.get("enabled", True)
+        for key, value in configured.items()
+    )
+    if hosted and ("node_repl" in cfg.get("mcp_servers", {}) or other_cua):
+        parser.error("existing Computer Use or node_repl registration, use a separate --home")
+
+    # An existing legacy skill-only installation can still need its REPL. Respect
     # disabled plugins and never replace a server, including a disabled one.
     computer_use = source["plugins"]["computer-use"]
     new_repl = (
-        "computer-use" in selected
+        legacy and "computer-use" in selected
         and "node_repl" not in cfg.get("mcp_servers", {})
         and all(configured.get(f"computer-use@{computer_use[k]}", {}).get("enabled", True)
                 for k in ("market", "original_market"))
     )
     app = args.app.expanduser().resolve()
     helper = home / "computer-use" / NATIVE_APP
-    if new_repl:
+    if new_repl or hosted:
         verify_signature(app, "com.openai.codex")
         for member, sha in source["app"]["sha256"].items():
             if digest(app / member) != sha:
                 parser.error("ChatGPT.app does not match the runtime that produced this kit")
-        if helper.exists() or helper.is_symlink():
+        if new_repl and (helper.exists() or helper.is_symlink()):
             verify_signature(helper, "com.openai.sky.CUAService")
             relative = Path("Contents/MacOS/SkyComputerUseService")
             shipped = app / "Contents/Resources/cua_node/lib/node_modules/@oai/sky" / NATIVE_APP
@@ -129,6 +157,8 @@ def main() -> None:
         subprocess.run([cli, "plugin", "list", "--json"], cwd=home, env=env, stdout=subprocess.DEVNULL, check=True)
     for market in sorted({source["plugins"][n]["market"] for n in needed}):
         catalog = unpack(kit, store, market, source["archives"][market])
+        if hosted and market == computer_use["market"]:
+            configure_tool_host(catalog, store, app)
         if market not in markets:
             codex("plugin", "marketplace", "add", catalog)
     if new_repl:

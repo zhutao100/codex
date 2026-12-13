@@ -12,7 +12,7 @@ Local marketplaces provide packaged skills and stdio/HTTP MCP servers. The CLI i
 
 Unsupported declared capabilities and source/transport types fail explicitly. Presentation metadata does not grant execution privileges. MCP authentication and requirements remain owned by the existing MCP runtime.
 
-For macOS app bundles, select the [desktop build](desktop-assets/README.md) first. In [ChatGPT 30866](desktop-assets/chatgpt-30866.md), a staged skill can be absent from an enabled installation and a working MCP server can still return a native error.
+For macOS app bundles, select the [desktop build](desktop-assets/README.md) first. An enabled installation can lack its staged skill. Check the [issuing turn and native return](desktop-assets/chatgpt-40556.md#computer-use-qualification) independently of MCP discovery.
 
 ## Lifecycle
 

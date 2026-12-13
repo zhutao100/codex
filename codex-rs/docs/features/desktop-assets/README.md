@@ -1,6 +1,6 @@
 # Using macOS Desktop Assets With the Custom CLI
 
-**Select the installed build first.** For **ChatGPT.app 30866** (`codex-cli 0.171.0-alpha.13.2`), use the [first-launch and direct-call results](chatgpt-30866.md) and [matching kit](chatgpt-kit.md). Computer Use is a NodeREPL skill in this build. The remainder of this page describes **Codex.app 4753**, not ChatGPT.app.
+**Select the installed build first.** For **ChatGPT.app 40556** (`codex-cli 0.177.4`), use the [first-launch comparison and signed tool host](chatgpt-40556.md) and [selective installer](kit-40556.md). For **ChatGPT.app 30866** (`codex-cli 0.171.0-alpha.13.2`), see the [earlier native rejection](chatgpt-30866.md) and [matching kit](chatgpt-kit.md). The remainder of this page describes **Codex.app 4753**.
 
 **Use the existing desktop home in place, or selectively import packages into a separate home.** The rebuilt CLI accepts build `4753`’s marketplace timestamps and reads configured, versioned packages without owning them. This fixes discovery, not native service authorization. For the official Computer Use plugin, start with the [tested task handoff and interactive terminal](computer-use.md).
 

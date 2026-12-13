@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Check a direct Finder read from the custom CLI in a disposable macOS guest."""
+"""Check a Finder read in the original custom CLI turn in a disposable macOS guest."""
 
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
 import shutil
+from socketserver import ThreadingTCPServer
 import subprocess
 import sys
 import tempfile
@@ -14,8 +15,8 @@ import threading
 
 
 TOOL = "mcp__node_repl__js"
-READ = ('globalThis.sky = (await import("@oai/sky")).sky; '
-        'nodeRepl.write(JSON.stringify((await sky.list_apps()).filter(a => a.id === "com.apple.finder")'
+BOOTSTRAP = 'globalThis.sky = (await import("@oai/sky")).sky; nodeRepl.write(String(6*7))'
+READ = ('nodeRepl.write(JSON.stringify((await sky.list_apps()).filter(a => a.id === "com.apple.finder")'
         '.map(a => ({id:a.id, running:a.isRunning}))));')
 
 
@@ -48,7 +49,8 @@ def main() -> int:
         parser.error("a custom CLI and an existing configured guest home are required")
     env = os.environ | {"CODEX_HOME": str(home)}
     receipt = {"cli": subprocess.check_output([cli, "--version"], env=env, text=True).strip(),
-               "requests": 0, "tool_discovered": False, "arithmetic": False, "running_finder": False}
+               "requests": 0, "skill_injected": False, "tool_discovered": False,
+               "arithmetic": False, "running_finder": False}
 
     class Responses(BaseHTTPRequestHandler):
         def log_message(self, *_args: object) -> None:
@@ -62,6 +64,7 @@ def main() -> int:
             receipt["requests"] += 1
             i = receipt["requests"]
             if i == 1:
+                receipt["skill_injected"] = "<name>computer-use:computer-use</name>" in json.dumps(req["input"])
                 receipt["tool_discovered"] = any(t.get("name") == TOOL for t in req["tools"])
             if i == 2:
                 receipt["arithmetic"] = text_output(req, "calc") == "42"
@@ -72,7 +75,8 @@ def main() -> int:
                 except ValueError:
                     receipt["native_error"] = (reply or "")[:240]
             if (i == 1 and receipt["tool_discovered"]) or (i == 2 and receipt["arithmetic"]):
-                call, code = ("calc", "nodeRepl.write(String(6*7))") if i == 1 else ("native", READ)
+                # Bootstrapping before the read also checks kernel persistence across host RPCs.
+                call, code = ("calc", BOOTSTRAP) if i == 1 else ("native", READ)
                 item = {"type": "function_call", "id": f"fc_{call}", "call_id": call, "name": TOOL,
                         "arguments": json.dumps({"code": code, "title": "Check guest Computer Use"})}
             else:
@@ -89,15 +93,17 @@ def main() -> int:
             self.end_headers()
             self.wfile.write(data)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Responses) as server, tempfile.TemporaryDirectory() as cwd:
+    # HTTPServer resolves its own hostname on bind, which can park a macOS guest
+    # in mDNS before a single loopback request. Only the numeric port is needed.
+    with ThreadingTCPServer(("127.0.0.1", 0), Responses) as server, tempfile.TemporaryDirectory() as cwd:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             proc = subprocess.run([
                 cli, "-c", 'model_provider="cua_fixture"', "-c", 'model_providers.cua_fixture.name="Fixture"',
-                "-c", f'model_providers.cua_fixture.base_url="http://127.0.0.1:{server.server_port}/v1"',
+                "-c", f'model_providers.cua_fixture.base_url="http://127.0.0.1:{server.server_address[1]}/v1"',
                 "-c", 'model_providers.cua_fixture.wire_api="responses"', "-c", "model_providers.cua_fixture.requires_openai_auth=false",
                 "-c", "features.auto_post_turn_completion_review=false", "exec", "--skip-git-repo-check", "--json",
-                "Use Computer Use to check for Finder in this guest.",
+                "Use $computer-use:computer-use to check for Finder in this guest.",
             ], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
             receipt["exit"] = proc.returncode
             receipt["threads"] = sum(json.loads(line).get("type") == "thread.started" for line in proc.stdout.splitlines() if line)
@@ -106,7 +112,10 @@ def main() -> int:
         finally:
             server.shutdown()
     print(json.dumps(receipt, indent=2))
-    return 0 if receipt["running_finder"] and receipt.get("exit") == 0 and receipt.get("threads") == 1 else 1
+    return 0 if (
+        receipt["skill_injected"] and receipt["running_finder"] and receipt["requests"] == 3
+        and receipt.get("exit") == 0 and receipt.get("threads") == 1
+    ) else 1
 
 
 if __name__ == "__main__":

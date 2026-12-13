@@ -1,6 +1,6 @@
 # ChatGPT for macOS: Build 30866
 
-**The custom CLI can issue the shipped Computer Use call, but the signed Sky service did not accept the custom caller.** The model's own `mcp__node_repl__js` call reached `@oai/sky`; `sky.list_apps()` returned a native-pipe error, not Finder data. The native service independently logged `Sender process is not authenticated`. The [kit and installation recipe](chatgpt-kit.md) address plugin discovery and runtime setup, not that decision. The [remaining acceptance criterion](../../dev_plans/chatgpt-computer-use.md) is a native result in the original custom turn, not a handoff.
+**The custom CLI could issue the shipped Computer Use call, but the signed Sky service did not accept the custom caller.** The model's own `mcp__node_repl__js` call reached `@oai/sky`. `sky.list_apps()` returned a native-pipe error, not Finder data. The native service independently logged `Sender process is not authenticated`. The [30866 kit](chatgpt-kit.md) addresses plugin discovery and runtime setup. [Build 40556](chatgpt-40556.md#computer-use-qualification) returned native data to the original custom turn using a signed tool host. That result does not change the native identity of this older caller.
 
 ## Which Build and Which Process?
 
